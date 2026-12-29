@@ -1,0 +1,63 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+IB="${IMAGEBUILDER:?set IMAGEBUILDER ke folder openwrt-imagebuilder-24.10.x-ramips-mt76x8}"
+TARGET="mipsel-unknown-linux-musl"
+BIN="$ROOT/daemon-rust/target/$TARGET/release/mikrowrt-daemon"
+MAX_BIN=716800
+
+# Paket Tahap 1: tanpa LuCI/uhttpd/IPv6/USB; mwan3 + iptables-nft (wajib di fw4 OpenWrt 24.10)
+# Tambahkan "-ppp -ppp-mod-pppoe" ke PACKAGES jika WAN 100% DHCP (bukan PPPoE).
+PACKAGES="${PACKAGES:--luci -luci-base -uhttpd -odhcp6c -odhcpd-ipv6only sqm-scripts kmod-sched-cake mwan3 iptables-nft}"
+
+cd "$ROOT/daemon-rust"
+
+# Karena mipsel-unknown-linux-musl adalah target Tier 3 di Rust modern:
+# 1) Jika 'cross' tersedia -> pakai cross + build-std otomatis
+# 2) Jika tidak -> pakai cargo +nightly -Z build-std=std,panic_abort
+if command -v cross >/dev/null 2>&1; then
+	echo "[build] Menggunakan cross untuk target $TARGET"
+	RUSTFLAGS="-C target-cpu=mips32r2 -C target-feature=+crt-static" \
+		cross +nightly build --release --target "$TARGET" -Z build-std=std,panic_abort
+else
+	# Auto-detect linker cross-compile (musl.cc vs OpenWrt SDK)
+	if [ -n "${MIPSEL_LINKER:-}" ]; then
+		LINKER="$MIPSEL_LINKER"
+	elif command -v mipsel-linux-musl-gcc >/dev/null 2>&1; then
+		LINKER="mipsel-linux-musl-gcc"
+	elif command -v mipsel-openwrt-linux-musl-gcc >/dev/null 2>&1; then
+		LINKER="mipsel-openwrt-linux-musl-gcc"
+	else
+		echo "[FAIL] Linker mipsel tidak ditemukan di PATH (cari: mipsel-linux-musl-gcc atau mipsel-openwrt-linux-musl-gcc)."
+		echo "       Set MIPSEL_LINKER=/path/ke/gcc atau pasang toolchain musl.cc / OpenWrt SDK terlebih dahulu."
+		exit 1
+	fi
+
+	echo "[build] Menggunakan cargo +nightly (-Z build-std) + linker=$LINKER untuk target $TARGET"
+	CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER="$LINKER" \
+	RUSTFLAGS="-C target-cpu=mips32r2 -C target-feature=+crt-static" \
+		cargo +nightly build --release --target "$TARGET" -Z build-std=std,panic_abort
+fi
+
+SIZE="$(stat -c%s "$BIN")"
+echo "[check] Ukuran binary: $SIZE byte (batas: $MAX_BIN byte)"
+[ "$SIZE" -le "$MAX_BIN" ] || { echo "[FAIL] binary melebihi 700 KB"; exit 1; }
+file "$BIN" | grep -qi 'mips' || { echo "[FAIL] binary bukan arsitektur mipsel"; exit 1; }
+
+mkdir -p "$ROOT/openwrt/files/usr/sbin"
+cp "$BIN" "$ROOT/openwrt/files/usr/sbin/mikrowrt-daemon"
+chmod 755 "$ROOT/openwrt/files/usr/sbin/mikrowrt-daemon" \
+          "$ROOT/openwrt/files/etc/init.d/mikrowrt" \
+          "$ROOT/openwrt/files/etc/uci-defaults/99-mikrowrt"
+
+cd "$IB"
+echo "[imagebuilder] Memverifikasi manifest paket terlebih dahulu..."
+make manifest PROFILE="xiaomi_mi-router-4c" PACKAGES="$PACKAGES"
+
+echo "[imagebuilder] Membangun image firmware..."
+make image PROFILE="xiaomi_mi-router-4c" \
+	PACKAGES="$PACKAGES" \
+	FILES="$ROOT/openwrt/files"
+
+ls -lh bin/targets/ramips/mt76x8/*xiaomi_mi-router-4c*sysupgrade*.bin

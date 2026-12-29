@@ -1,0 +1,33 @@
+#!/bin/sh
+chmod +x /etc/init.d/mikrowrt
+/etc/init.d/mikrowrt enable
+
+gen_token() {
+	if command -v od >/dev/null 2>&1; then
+		head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'
+	elif command -v hexdump >/dev/null 2>&1; then
+		head -c 24 /dev/urandom | hexdump -v -e '/1 "%02x"'
+	elif [ -r /proc/sys/kernel/random/uuid ]; then
+		# Fallback nol-applet dari CSPRNG kernel (32 hex chars)
+		tr -d '-' < /proc/sys/kernel/random/uuid
+	fi
+}
+
+# Buat token acak per perangkat jika masih memakai placeholder bawaan
+TOKEN="$(uci -q get mikrowrt.main.token)"
+case "$TOKEN" in
+	GANTI_*|"")
+		NEW="$(gen_token)"
+		if [ "${#NEW}" -ge 16 ]; then
+			uci set mikrowrt.main.token="$NEW"
+			uci commit mikrowrt
+			printf '%s\n' "$NEW" > /etc/mikrowrt-token
+			chmod 600 /etc/mikrowrt-token
+		else
+			logger -t mikrowrt "GAGAL membuat token acak di 99-mikrowrt"
+		fi
+		;;
+esac
+
+/etc/init.d/mikrowrt restart
+exit 0

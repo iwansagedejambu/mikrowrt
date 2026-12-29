@@ -1,0 +1,143 @@
+name: Build MikroWrt Firmware (Xiaomi Mi Router 4C)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      openwrt_ver:
+        description: 'Versi OpenWrt 24.10.x (kosongkan untuk otomatis terbaru)'
+        required: false
+        default: ''
+      packages:
+        description: 'Override PACKAGES (kosongkan untuk default build.sh)'
+        required: false
+        default: ''
+
+jobs:
+  build-firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential ca-certificates curl file gawk gettext git \
+            libncurses-dev python3 python3-setuptools rsync unzip wget zstd zlib1g-dev
+
+      - name: Cache mipsel-linux-musl toolchain
+        id: cache-tc
+        uses: actions/cache@v4
+        with:
+          path: ~/toolchains/mipsel-linux-musl-cross
+          key: musl-cc-mipsel-linux-musl-cross-v1
+
+      - name: Install mipsel-linux-musl cross-compiler
+        if: steps.cache-tc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/toolchains"
+          wget -qO "$HOME/toolchains/mipsel-linux-musl-cross.tgz" "https://musl.cc/mipsel-linux-musl-cross.tgz"
+          tar -xzf "$HOME/toolchains/mipsel-linux-musl-cross.tgz" -C "$HOME/toolchains"
+          rm -f "$HOME/toolchains/mipsel-linux-musl-cross.tgz"
+
+      - name: Add cross-compiler to PATH
+        run: |
+          echo "$HOME/toolchains/mipsel-linux-musl-cross/bin" >> "$GITHUB_PATH"
+          "$HOME/toolchains/mipsel-linux-musl-cross/bin/mipsel-linux-musl-gcc" --version | head -n 1
+
+      - name: Install Rust nightly + rust-src
+        run: |
+          rustup toolchain install nightly --component rust-src --profile minimal
+          rustc +nightly --version
+
+      - name: Resolve OpenWrt 24.10.x version
+        id: owrt
+        run: |
+          VER="${{ inputs.openwrt_ver }}"
+          if [ -z "$VER" ]; then
+            VER="$(curl -fsSL https://downloads.openwrt.org/releases/ \
+              | grep -oE '24\.10\.[0-9]+' \
+              | sort -V \
+              | tail -n 1 || true)"
+            VER="${VER:-24.10.0}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "OpenWrt version: $VER"
+
+      - name: Cache OpenWrt Image Builder
+        id: cache-ib
+        uses: actions/cache@v4
+        with:
+          path: ~/openwrt-ib
+          key: openwrt-ib-${{ steps.owrt.outputs.version }}-ramips-mt76x8
+
+      - name: Download OpenWrt Image Builder
+        if: steps.cache-ib.outputs.cache-hit != 'true'
+        run: |
+          VER="${{ steps.owrt.outputs.version }}"
+          IB_NAME="openwrt-imagebuilder-${VER}-ramips-mt76x8.Linux-x86_64"
+          mkdir -p "$HOME/openwrt-ib"
+          URL="https://downloads.openwrt.org/releases/${VER}/targets/ramips/mt76x8/${IB_NAME}.tar.zst"
+          echo "Downloading: $URL"
+          wget -qO "$HOME/openwrt-ib/${IB_NAME}.tar.zst" "$URL"
+          tar --zstd -xf "$HOME/openwrt-ib/${IB_NAME}.tar.zst" -C "$HOME/openwrt-ib"
+          rm -f "$HOME/openwrt-ib/${IB_NAME}.tar.zst"
+
+      - name: Build mikrowrt-daemon and OpenWrt firmware image
+        env:
+          OPENWRT_VER: ${{ steps.owrt.outputs.version }}
+          CUSTOM_PACKAGES: ${{ inputs.packages }}
+        run: |
+          IB_DIR="$HOME/openwrt-ib/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt76x8.Linux-x86_64"
+          export IMAGEBUILDER="$IB_DIR"
+          export MIPSEL_LINKER="mipsel-linux-musl-gcc"
+          if [ -n "$CUSTOM_PACKAGES" ]; then
+            export PACKAGES="$CUSTOM_PACKAGES"
+          fi
+          sh scripts/build.sh
+
+      - name: Package firmware artifacts & checksums
+        env:
+          OPENWRT_VER: ${{ steps.owrt.outputs.version }}
+        run: |
+          IB_DIR="$HOME/openwrt-ib/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt76x8.Linux-x86_64"
+          OUT_DIR="$GITHUB_WORKSPACE/release-out"
+          mkdir -p "$OUT_DIR"
+
+          cp "$IB_DIR"/bin/targets/ramips/mt76x8/*xiaomi_mi-router-4c*sysupgrade*.bin "$OUT_DIR/"
+          if [ -f "$IB_DIR/bin/targets/ramips/mt76x8/openwrt-${OPENWRT_VER}-ramips-mt76x8-xiaomi_mi-router-4c.manifest" ]; then
+            cp "$IB_DIR/bin/targets/ramips/mt76x8/openwrt-${OPENWRT_VER}-ramips-mt76x8-xiaomi_mi-router-4c.manifest" "$OUT_DIR/"
+          fi
+
+          (cd "$OUT_DIR" && sha256sum *.bin > SHA256SUMS.txt)
+
+          BIN_PATH="daemon-rust/target/mipsel-unknown-linux-musl/release/mikrowrt-daemon"
+          {
+            echo "OpenWrt Version : $OPENWRT_VER"
+            echo "Target Profile  : xiaomi_mi-router-4c (ramips/mt76x8)"
+            echo "Daemon Binary   : $(stat -c%s "$BIN_PATH") bytes"
+            echo "Daemon File Info: $(file "$BIN_PATH")"
+            echo ""
+            echo "Firmware Files:"
+            ls -lh "$OUT_DIR"/*.bin
+            echo ""
+            echo "SHA256SUMS:"
+            cat "$OUT_DIR/SHA256SUMS.txt"
+          } | tee "$OUT_DIR/BUILD_INFO.txt"
+
+          {
+            echo "### MikroWrt Firmware Build Summary"
+            echo '```'
+            cat "$OUT_DIR/BUILD_INFO.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mikrowrt-xiaomi-mi-router-4c-firmware
+          path: release-out/
+          retention-days: 30

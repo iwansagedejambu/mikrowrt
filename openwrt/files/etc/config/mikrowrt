@@ -1,0 +1,4 @@
+config mikrowrt 'main'
+	option enabled '1'
+	option bind '192.168.1.1:8080'
+	option token 'GANTI_DENGAN_TOKEN_ACAK_MINIMAL_16_KARAKTER'
