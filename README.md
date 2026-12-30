@@ -619,7 +619,7 @@ MikroWrt menyertakan **`https-dns-proxy`** (dan `luci-app-https-dns-proxy`) untu
 
 Helper `/usr/libexec/mikrowrt/set-dns` mengonfigurasi secara otomatis:
 - `https-dns-proxy` mendengarkan di `127.0.0.1:5053` (`force_dns='0'` & `dnsmasq_config_update='-'` agar tidak bentrok).
-- `dnsmasq` memakai `noresolv='1'`, `localuse='1'`, `server='127.0.0.1#5053'`, dan `network.wan.peerdns='0'` (DNS ISP tidak bocor).
+- `dnsmasq` memakai `noresolv='1'`, `localuse='1'`, `server='127.0.0.1#5053'`, pengecualian khusus NTP (`/pool.ntp.org/1.1.1.1` & `/pool.ntp.org/8.8.8.8` agar sinkronisasi jam cold-boot tanpa baterai RTC tidak terjebak *chicken-and-egg* TLS), dan `network.wan.peerdns='0'` (DNS ISP tidak bocor).
 - **Anti-DNS Leak (`firewall4`):** DNAT paksa semua trafik LAN TCP/UDP port `53` ke router (`mikrowrt_dns_redirect`), sehingga perangkat yang memakai DNS hardcoded (`8.8.8.8`, dll.) tetap diarahkan lewat DoH router.
 - **Opsional `--block-dot`:** menambahkan rule `REJECT` TCP/UDP port `853` (`mikrowrt_block_dot`) agar klien tidak bisa melewati filter lewat DNS-over-TLS.
 

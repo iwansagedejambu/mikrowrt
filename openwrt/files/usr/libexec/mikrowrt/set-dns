@@ -89,6 +89,8 @@ if [ "$MODE" = "off" ]; then
 
 	uci set dhcp.@dnsmasq[0].noresolv='0'
 	uci -q del_list dhcp.@dnsmasq[0].server='127.0.0.1#5053' || true
+	uci -q del_list dhcp.@dnsmasq[0].server='/pool.ntp.org/1.1.1.1' || true
+	uci -q del_list dhcp.@dnsmasq[0].server='/pool.ntp.org/8.8.8.8' || true
 	uci commit dhcp
 
 	uci set network.wan.peerdns='1'
@@ -190,11 +192,13 @@ uci set https-dns-proxy.main.user='nobody'
 uci set https-dns-proxy.main.group='nogroup'
 uci commit https-dns-proxy
 
-# 2. Konfigurasi dnsmasq & matikan peerdns ISP agar tidak bocor
+# 2. Konfigurasi dnsmasq (termasuk pengecualian NTP cold-boot tanpa RTC) & matikan peerdns ISP
 uci set dhcp.@dnsmasq[0].noresolv='1'
 uci set dhcp.@dnsmasq[0].localuse='1'
 uci -q delete dhcp.@dnsmasq[0].server || true
 uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5053'
+uci add_list dhcp.@dnsmasq[0].server='/pool.ntp.org/1.1.1.1'
+uci add_list dhcp.@dnsmasq[0].server='/pool.ntp.org/8.8.8.8'
 uci commit dhcp
 
 uci set network.wan.peerdns='0'
@@ -230,14 +234,14 @@ else
 fi
 uci commit firewall
 
-# 4. Pastikan jam NTP valid sebelum menyalakan/menguji TLS DoH
+# 4. Restart dnsmasq dulu agar pengecualian /pool.ntp.org/ aktif, lalu cek jam NTP sebelum DoH TLS
+/etc/init.d/dnsmasq restart
 NTP_OK=1
 check_ntp_clock || NTP_OK=0
 
 # 5. Aktifkan & restart layanan terkait
 /etc/init.d/https-dns-proxy enable
 /etc/init.d/https-dns-proxy restart
-/etc/init.d/dnsmasq restart
 /etc/init.d/firewall reload
 
 echo ""
@@ -245,6 +249,7 @@ echo "[OK] DoH & Anti-DNS Leak aktif:"
 echo "     Resolver     : $DOH_URL"
 echo "     Bootstrap    : $BOOTSTRAP"
 echo "     Proxy Listen : 127.0.0.1:5053 (dnsmasq noresolv=1, wan peerdns=0)"
+echo "     NTP Bypass   : /pool.ntp.org/ -> 1.1.1.1, 8.8.8.8 (aman cold-boot tanpa RTC)"
 echo "     DNS Redirect : LAN tcp/udp:53 -> ${LAN_IP}:53 (mikrowrt_dns_redirect)"
 echo "     Block DoT 853: $([ "$BLOCK_DOT" -eq 1 ] && echo 'AKTIF (mikrowrt_block_dot)' || echo 'nonaktif')"
 
