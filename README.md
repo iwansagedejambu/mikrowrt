@@ -15,9 +15,90 @@
 |---|---|
 | **Platform OpenWrt** | `ramips/mt76x8` — OpenWrt `24.10.x` (Kernel 6.6) |
 | **Arsitektur CPU** | MediaTek MT7628AN (MIPS 24KEc, 580 MHz, **tanpa FPU / soft-float**) |
-| **Ukuran Firmware** | ~5.7 MB (`squashfs-sysupgrade.bin` per perangkat) |
+| **Ukuran Firmware** | ~6.4 MB (`squashfs-sysupgrade.bin` per perangkat, termasuk AI & LuCI Light) |
 | **Ukuran Daemon Rust** | ~515 KB (`527 KB`, batas tegas ≤ 700 KB) |
 | **ABI Binary Daemon** | `ELF 32-bit LSB, MIPS32r2, Soft float, statically linked, stripped` |
+
+---
+
+## Panduan Pemula (Cara Install & Pakai MikroWrt)
+
+Panduan ini dibuat sesederhana mungkin untuk kamu yang belum terbiasa mengoprek router. MikroWrt akan mengganti sistem bawaan Xiaomi Mi Router 4C/3C supaya koneksi lebih stabil (anti-lag) dan bisa diatur lewat AI maupun browser.
+
+### Yang Perlu Disiapkan
+- **Laptop/PC** (panduan ini memakai Windows)
+- **Kabel LAN** (colok dari laptop ke lubang **LAN** di belakang router, bukan lubang WAN/Internet)
+- **Cek stiker di bagian bawah router:** pastikan modelnya **Mi Router 4C (`R4CM`)** atau **Mi Router 3C (`R3L`)** — jangan sampai tertukar!
+
+> **Aturan terpenting:** Selama proses install berlangsung (sekitar 1–2 menit), **jangan cabut listrik router**.
+
+### Langkah 1 — Unduh File Firmware
+1. Buka halaman GitHub: [iwansagedejambu/mikrowrt](https://github.com/iwansagedejambu/mikrowrt).
+2. Klik menu **Releases** di sebelah kanan (kalau kosong, klik tab **Actions** → pilih yang bertanda centang hijau paling atas → unduh `mikrowrt-xiaomi-firmware` lalu ekstrak file ZIP-nya).
+3. Pilih **satu** file `.bin` yang cocok dengan stiker di bawah router kamu:
+   - **Router 4C (`R4CM`)** → file yang ada tulisan `mi-router-4c`
+   - **Router 3C (`R3L`)** → file yang ada tulisan `miwifi-3c`
+
+### Langkah 2 — Install ke Router
+Pilih cara yang sesuai dengan kondisi router kamu saat ini:
+
+#### A. Kalau Router Sudah Pakai OpenWrt (Paling Mudah)
+1. Unduh seluruh proyek dari GitHub (klik tombol hijau **Code** → **Download ZIP** → ekstrak di laptop).
+2. Masukkan file `.bin` dan `SHA256SUMS.txt` dari Langkah 1 ke dalam folder `dist` (buat folder baru bernama `dist` jika belum ada).
+3. Klik kanan di dalam folder proyek → pilih **Open in Terminal / PowerShell**, lalu ketik:
+   ```powershell
+   .\scripts\flash.ps1
+   ```
+4. Program akan otomatis mengenali model router kamu dan menyimpan cadangan (*backup*) sistem lama ke folder `backup` buat jaga-jaga.
+5. Saat diminta konfirmasi, ketik **`YES`** (huruf besar semua) lalu tekan **Enter**.
+6. Tunggu 1–2 menit sampai lampu router berhenti berkedip dan menyala **biru diam**.
+
+#### B. Kalau Router Masih Bawaan Pabrik Xiaomi
+Router bawaan Xiaomi masih terkunci, jadi harus dibuka dulu:
+1. Gunakan alat gratis bernama [OpenWRTInvasion](https://github.com/acecilia/OpenWRTInvasion) di laptop untuk membuka akses masuk (Telnet/SSH) ke router Xiaomi.
+2. Setelah terbuka, ikuti panduan backup partisi di file [RECOVERY.md](RECOVERY.md) (simpan file `Bootloader` dan `factory` ke laptop biar aman kalau suatu saat mau dikembalikan).
+3. Kirim file `.bin` ke folder `/tmp/fw.bin` di router, lalu jalankan:
+   ```sh
+   mtd -r write /tmp/fw.bin OS1
+   ```
+4. Tunggu 1–2 menit sampai lampu router menyala **biru diam**.
+
+#### C. Kalau Router Sudah Terpasang Breed (Menu Recovery Bahasa Mandarin)
+1. Atur IP laptop secara manual ke `192.168.1.2` (Subnet `255.255.255.0`).
+2. Cabut listrik router → tekan & tahan tombol **Reset** → colok listrik kembali selama 5 detik sampai lampu berkedip → lepaskan.
+3. Buka browser dan kunjungi `http://192.168.1.1`.
+4. **Wajib backup dulu:** klik menu **Firmware Backup (固件备份)**, lalu unduh **EEPROM** dan **Full Flash**.
+5. Klik menu **Firmware Update (固件更新)**, pilih file `.bin` sesuai model router kamu, lalu pastikan alamat flash-nya benar (**jangan pilih `0x50000` karena bisa menghapus sinyal WiFi!**):
+   - **Untuk Xiaomi 3C (`R3L`):** pilih alamat `0x140000`
+   - **Untuk Xiaomi 4C (`R4CM`):** pilih alamat `0x160000`
+6. Klik tombol **Upload (上传)** → **Konfirmasi (更新)**, lalu tunggu router menyala ulang sendiri.
+
+### Langkah 3 — Atur WiFi, Internet, & AI (Selesai Install!)
+Setelah lampu router menyala biru diam, kembalikan pengaturan IP laptop ke otomatis (DHCP), lalu:
+1. Buka **Terminal / PowerShell** di laptop, ketik perintah ini lalu tekan **Enter**:
+   ```sh
+   ssh root@192.168.1.1
+   ```
+   *(Jika muncul pertanyaan `Are you sure you want to continue connecting?`, ketik `yes` lalu Enter.)*
+2. Ketik perintah wizard pengaturan:
+   ```sh
+   mikrowrt-setup
+   ```
+3. Kamu tinggal jawab pertanyaan yang muncul di layar *(tekan **Enter** saja kalau mau melewati bagian yang belum perlu)*:
+   - Buat password admin router baru
+   - Pilih jenis internet dari modem (**DHCP** kalau langsung colok, atau **PPPoE** kalau pakai username/password ISP)
+   - Isi nama WiFi (SSID) dan password WiFi (minimal 8 huruf/angka)
+   - Isi kecepatan internet rumahmu (misal `30` Mbps download, `10` Mbps upload) biar anti-lag otomatis aktif
+   - Isi API Key AI (kalau mau pakai fitur setting lewat AI)
+4. **Penting!** Di akhir pengaturan, ketik perintah ini dalam waktu **90 detik** supaya pengaturan tersimpan permanen:
+   ```sh
+   mikrowrt-confirm
+   ```
+   *(Kalau lupa atau internet malah putus, tenang saja — router otomatis kembali ke pengaturan sebelumnya setelah 90 detik!)*
+
+### Langkah 4 — Cara Pakai Sehari-hari
+- **Mau setting router lewat tampilan browser (LuCI Light on-demand):** Masuk SSH seperti Langkah 3, ketik `mikrowrt-ui on`, lalu buka `http://192.168.1.1` di browser HP/laptop. Tampilan akan otomatis mati lagi setelah 30 menit supaya RAM router tetap ringan.
+- **Mau setting atau tanya kondisi router lewat AI:** Masuk SSH lalu ketik `mikrowrt-ai`. Tinggal ketik perintah pakai bahasa Indonesia (misal: `"cek kenapa internet lambat"` atau `"ganti nama WiFi jadi Rumahku"`), lalu ketik `y` jika setuju dengan perintah yang disarankan AI.
 
 ---
 
