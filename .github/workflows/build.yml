@@ -28,25 +28,30 @@ jobs:
             build-essential ca-certificates curl file gawk gettext git \
             libncurses-dev python3 python3-setuptools rsync unzip wget zstd zlib1g-dev
 
-      - name: Cache mipsel-linux-musl toolchain
+      - name: Cache mipsel-linux-musl toolchain (Bootlin)
         id: cache-tc
         uses: actions/cache@v4
         with:
-          path: ~/toolchains/mipsel-linux-musl-cross
-          key: musl-cc-mipsel-linux-musl-cross-v1
+          path: ~/toolchains/mips32el--musl--stable-2026.08-1
+          key: bootlin-mips32el-musl-2026.08-1
 
-      - name: Install mipsel-linux-musl cross-compiler
+      - name: Install mipsel-linux-musl cross-compiler (Bootlin)
         if: steps.cache-tc.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$HOME/toolchains"
-          wget -qO "$HOME/toolchains/mipsel-linux-musl-cross.tgz" "https://musl.cc/mipsel-linux-musl-cross.tgz"
-          tar -xzf "$HOME/toolchains/mipsel-linux-musl-cross.tgz" -C "$HOME/toolchains"
-          rm -f "$HOME/toolchains/mipsel-linux-musl-cross.tgz"
+          curl -fSL --retry 3 --retry-delay 5 \
+            -o "$HOME/toolchains/mips32el-musl.tar.xz" \
+            "https://toolchains.bootlin.com/downloads/releases/toolchains/mips32el/tarballs/mips32el--musl--stable-2026.08-1.tar.xz"
+          tar -xJf "$HOME/toolchains/mips32el-musl.tar.xz" -C "$HOME/toolchains"
+          rm -f "$HOME/toolchains/mips32el-musl.tar.xz"
+          "$HOME/toolchains/mips32el--musl--stable-2026.08-1/relocate-sdk.sh"
 
       - name: Add cross-compiler to PATH
         run: |
-          echo "$HOME/toolchains/mipsel-linux-musl-cross/bin" >> "$GITHUB_PATH"
-          "$HOME/toolchains/mipsel-linux-musl-cross/bin/mipsel-linux-musl-gcc" --version | head -n 1
+          TC_BIN="$HOME/toolchains/mips32el--musl--stable-2026.08-1/bin"
+          echo "$TC_BIN" >> "$GITHUB_PATH"
+          ls -la "$TC_BIN"/mipsel*gcc*
+          "$TC_BIN/mipsel-buildroot-linux-musl-gcc" --version | head -n 1
 
       - name: Install Rust nightly + rust-src
         run: |
@@ -93,7 +98,7 @@ jobs:
         run: |
           IB_DIR="$HOME/openwrt-ib/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt76x8.Linux-x86_64"
           export IMAGEBUILDER="$IB_DIR"
-          export MIPSEL_LINKER="mipsel-linux-musl-gcc"
+          export MIPSEL_LINKER="mipsel-buildroot-linux-musl-gcc"
           if [ -n "$CUSTOM_PACKAGES" ]; then
             export PACKAGES="$CUSTOM_PACKAGES"
           fi
