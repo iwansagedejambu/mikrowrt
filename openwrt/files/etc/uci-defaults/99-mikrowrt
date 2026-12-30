@@ -5,6 +5,7 @@ chmod 755 /usr/sbin/mikrowrt-daemon \
           /usr/bin/clawdget \
           /usr/bin/mikrowrt-ai \
           /usr/bin/mikrowrt-confirm \
+          /usr/bin/mikrowrt-setup \
           /usr/libexec/mikrowrt/safe-apply \
           /usr/libexec/mikrowrt/set-sqm \
           /usr/libexec/mikrowrt/set-wifi \

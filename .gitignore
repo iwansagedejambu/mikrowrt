@@ -5,6 +5,7 @@ daemon-rust/target/
 openwrt/files/usr/sbin/mikrowrt-daemon
 openwrt/files/usr/bin/clawdget
 
-# Downloaded / built firmware outputs
+# Downloaded / built firmware outputs & router MTD backups (private EEPROM/MAC)
 dist/
+backup/
 *.bin

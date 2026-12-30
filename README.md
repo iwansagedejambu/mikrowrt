@@ -77,7 +77,8 @@ mikrowrt/
 │       └── usr/
 │           ├── bin/
 │           │   ├── mikrowrt-ai             # Wrapper aman clawdget (cek NTP/RTC, wajib y/n, blokir -y)
-│           │   └── mikrowrt-confirm        # Konfirmasi perubahan & batalkan timer auto-rollback
+│           │   ├── mikrowrt-confirm        # Konfirmasi perubahan & batalkan timer auto-rollback
+│           │   └── mikrowrt-setup          # Wizard setup interaktif ringan (POSIX ash, < 5 KB)
 │           └── libexec/mikrowrt/
 │               ├── safe-apply              # Dead-man's switch backup & auto-rollback 90 detik
 │               ├── set-sqm                 # Helper tervalidasi SQM CAKE (88% kbit/s, overhead, matikan offload)
@@ -86,10 +87,71 @@ mikrowrt/
 ├── scripts/
 │   ├── build-clawdget.sh                   # Build static slim clawdget (MIPS32r2 soft-float) via OpenWrt SDK
 │   ├── build.sh                            # Build daemon Rust + verifikasi ELF + OpenWrt Image Builder
+│   ├── flash.sh                            # Flasher otomatis Linux/macOS (detect model, backup MTD, SHA-256)
+│   ├── flash.ps1                           # Flasher otomatis Windows PowerShell (binary-exact backup MTD)
 │   └── setup-vps.sh                        # Skrip setup otomatis untuk VPS Linux x86_64
+├── backup/                                 # Folder lokal auto-backup partisi MTD router (di-ignore Git)
 ├── dist/                                   # Folder lokal hasil unduhan firmware .bin (di-ignore Git)
 ├── RECOVERY.md                             # Panduan backup partisi & recovery (Failsafe, TFTP, Breed, UART)
 └── README.md                               # Dokumentasi proyek ini
+```
+
+---
+
+## Instalasi Cepat (Disarankan)
+
+Cara tercepat dan paling aman untuk memasang MikroWrt ke router yang sudah menjalankan OpenWrt (4C atau 3C):
+
+### Langkah 1 — Unduh & Flash Otomatis dari PC
+Firmware siap pakai dipublikasikan otomatis di **GitHub Releases** setiap kali ada tag `v*` (misal `git tag v1.0.0 && git push origin v1.0.0`) atau saat `workflow_dispatch` dijalankan dengan opsi `publish_release: true`.
+
+Kamu cukup menjalankan skrip flasher otomatis yang akan:
+1. **Auto-detect model router** (`/tmp/sysinfo/board_name`) dan menolak jika model/file tidak cocok.
+2. **Auto-backup partisi kritis** (`u-boot`/`Bootloader` & `factory`/`eeprom`) ke `backup/<model>-<timestamp>/`.
+3. **Verifikasi SHA-256 ganda** (lokal vs `SHA256SUMS.txt` dan ulang di router `/tmp/fw.bin`).
+4. Meminta konfirmasi eksplisit **`YES`** sebelum menjalankan `sysupgrade -n /tmp/fw.bin`.
+
+**Windows (PowerShell):**
+```powershell
+# Otomatis unduh release terbaru dari GitHub Releases lalu flash:
+.\scripts\flash.ps1 -Latest
+
+# Atau pakai file firmware lokal yang sudah ada di folder dist\:
+.\scripts\flash.ps1
+
+# Opsi custom target SSH:
+.\scripts\flash.ps1 -Latest -Target root@192.168.1.1
+```
+
+**Linux / macOS:**
+```sh
+# Otomatis unduh release terbaru dari GitHub Releases lalu flash:
+sh scripts/flash.sh --latest
+
+# Atau pakai file firmware lokal di folder dist/:
+sh scripts/flash.sh
+
+# Opsi custom target SSH:
+sh scripts/flash.sh --latest --host root@192.168.1.1
+```
+> *Catatan:* Jika repo berstatus private, pastikan sudah login `gh auth login` (atau set `GITHUB_TOKEN`) saat memakai `--latest` / `-Latest`. Opsi `--skip-backup` / `-SkipBackup` tersedia hanya jika kamu sudah memiliki salinan backup `mtd0`–`mtd2` sebelumnya.
+
+### Langkah 2 — Jalankan Wizard Setup Interaktif di Router
+Tunggu ±1–2 menit hingga router selesai reboot dan LED biru menyala solid, lalu masuk via SSH dan jalankan wizard **`mikrowrt-setup`**:
+```sh
+ssh root@192.168.1.1
+mikrowrt-setup
+```
+Wizard ringan ini memandu langkah demi langkah (tekan **Enter** di langkah mana pun untuk melewati):
+1. **Password root** (`passwd`)
+2. **WAN** (`dhcp` atau `pppoe` beserta username/password)
+3. **WiFi 2.4 GHz** (SSID, password WPA2 ≥ 8 karakter, channel — lewat `set-wifi`)
+4. **SQM CAKE** (kecepatan download/upload ISP dengan pengingat batas ~40–60 Mbps — lewat `set-sqm`)
+5. **AI Agent** (`ai_api_base`, `ai_api_key`, `ai_model` disimpan aman `chmod 600 /etc/config/mikrowrt`)
+
+Di akhir wizard, perubahan jaringan diterapkan aman via `safe-apply`, token `mikrowrt-daemon` ditampilkan, dan `diag-net` dijalankan otomatis. **Jika koneksi masih normal, jangan lupa jalankan:**
+```sh
+mikrowrt-confirm
 ```
 
 ---

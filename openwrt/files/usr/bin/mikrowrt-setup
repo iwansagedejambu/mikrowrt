@@ -1,0 +1,120 @@
+#!/bin/sh
+set -eu
+
+# mikrowrt-setup: Wizard setup interaktif MikroWrt (POSIX ash, < 5 KB)
+NEED_NET=0
+
+read_sec() {
+	printf '%s' "$1" >&2
+	if [ -t 0 ] && command -v stty >/dev/null 2>&1; then
+		stty -echo 2>/dev/null || true
+		IFS= read -r V || V=""
+		stty echo 2>/dev/null || true
+		printf '\n' >&2
+	else
+		IFS= read -r V || V=""
+	fi
+	printf '%s' "$V"
+}
+
+echo "=== MikroWrt Setup Wizard (Enter = lewati langkah) ==="
+
+# 1. Password root
+printf "\n[1/5] Atur/ubah password root SSH? [y/N]: "
+IFS= read -r A || A=""
+case "$A" in y|Y) passwd || true ;; esac
+
+# 2. WAN (dhcp / pppoe)
+CUR_P="$(uci -q get network.wan.proto || echo dhcp)"
+printf "\n[2/5] WAN (saat ini: %s) — pilih [dhcp/pppoe]: " "$CUR_P"
+IFS= read -r WAN_M || WAN_M=""
+case "$WAN_M" in
+	dhcp)
+		/usr/libexec/mikrowrt/safe-apply --backup-only
+		uci set network.wan.proto='dhcp'
+		uci -q delete network.wan.username || true
+		uci -q delete network.wan.password || true
+		NEED_NET=1
+		;;
+	pppoe)
+		printf "  Username PPPoE: "
+		IFS= read -r PU || PU=""
+		PP="$(read_sec "  Password PPPoE: ")"
+		if [ -n "$PU" ] && [ -n "$PP" ]; then
+			/usr/libexec/mikrowrt/safe-apply --backup-only
+			uci set network.wan.proto='pppoe'
+			uci set network.wan.username="$PU"
+			uci set network.wan.password="$PP"
+			NEED_NET=1
+		else
+			echo "  [WARN] Username/password kosong, dilewati."
+		fi
+		;;
+	"") ;;
+	*) echo "  [WARN] Pilihan tidak dikenal, dilewati." ;;
+esac
+
+# 3. WiFi 2.4 GHz (helper set-wifi)
+CUR_S="$(uci -q get wireless.default_radio0.ssid || echo belum-diatur)"
+printf "\n[3/5] WiFi 2.4GHz (saat ini: %s) — SSID baru: " "$CUR_S"
+IFS= read -r WS || WS=""
+if [ -n "$WS" ]; then
+	WP=""
+	while :; do
+		WP="$(read_sec "  Password WPA2 (>= 8 karakter, kosong=batal): ")"
+		[ -z "$WP" ] && break
+		[ "${#WP}" -ge 8 ] && [ "${#WP}" -le 63 ] && break
+		echo "  [ERROR] Password harus 8-63 karakter."
+	done
+	if [ -n "$WP" ]; then
+		printf "  Channel [auto/1-13] (default auto): "
+		IFS= read -r WC || WC=""
+		/usr/libexec/mikrowrt/set-wifi "$WS" "$WP" "${WC:-auto}" || true
+	fi
+fi
+
+# 4. SQM CAKE (helper set-sqm)
+echo ""
+echo "[4/5] SQM CAKE (batas nyaman MT7628AN ~40-60 Mbps total)"
+printf "  Download ISP (Mbps, Enter=lewati): "
+IFS= read -r SD || SD=""
+if [ -n "$SD" ]; then
+	printf "  Upload ISP (Mbps): "
+	IFS= read -r SU || SU=""
+	[ -n "$SU" ] && /usr/libexec/mikrowrt/set-sqm "$SD" "$SU" "${WAN_M:-auto}" || true
+fi
+
+# 5. AI Agent (UCI mikrowrt.main, chmod 600)
+CB="$(uci -q get mikrowrt.main.ai_api_base || echo https://api.deepseek.com/v1)"
+CM="$(uci -q get mikrowrt.main.ai_model || echo deepseek-chat)"
+CK="kosong"; [ -n "$(uci -q get mikrowrt.main.ai_api_key || true)" ] && CK="terisi"
+printf "\n[5/5] AI Agent (base=%s model=%s key=%s) — ubah? [y/N]: " "$CB" "$CM" "$CK"
+IFS= read -r AA || AA=""
+case "$AA" in
+	y|Y)
+		printf "  API Base [%s]: " "$CB"
+		IFS= read -r NB || NB=""
+		printf "  Model [%s]: " "$CM"
+		IFS= read -r NM || NM=""
+		NK="$(read_sec "  API Key (Enter=tetap): ")"
+		uci set mikrowrt.main.ai_api_base="${NB:-$CB}"
+		uci set mikrowrt.main.ai_model="${NM:-$CM}"
+		[ -n "$NK" ] && uci set mikrowrt.main.ai_api_key="$NK"
+		uci commit mikrowrt
+		chmod 600 /etc/config/mikrowrt
+		echo "  -> Config AI disimpan (chmod 600)."
+		;;
+esac
+
+# Terapkan perubahan WAN via safe-apply
+[ "$NEED_NET" -eq 1 ] && /usr/libexec/mikrowrt/safe-apply network
+
+TOK="$(cat /etc/mikrowrt-token 2>/dev/null || uci -q get mikrowrt.main.token || echo n/a)"
+echo ""
+echo "=== SETUP SELESAI ==="
+echo "Token API mikrowrt-daemon: $TOK"
+if [ -f /tmp/mikrowrt-rollback/pending ]; then
+	echo "[PENTING] Auto-rollback 90 detik aktif! Jika koneksi normal, jalankan: mikrowrt-confirm"
+fi
+echo ""
+/usr/libexec/mikrowrt/diag-net || true

@@ -88,6 +88,7 @@ chmod 755 "$ROOT/openwrt/files/usr/sbin/mikrowrt-daemon" \
           "$ROOT/openwrt/files/etc/uci-defaults/99-mikrowrt" \
           "$ROOT/openwrt/files/usr/bin/mikrowrt-ai" \
           "$ROOT/openwrt/files/usr/bin/mikrowrt-confirm" \
+          "$ROOT/openwrt/files/usr/bin/mikrowrt-setup" \
           "$ROOT/openwrt/files/usr/libexec/mikrowrt/safe-apply" \
           "$ROOT/openwrt/files/usr/libexec/mikrowrt/set-sqm" \
           "$ROOT/openwrt/files/usr/libexec/mikrowrt/set-wifi" \

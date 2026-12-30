@@ -3,6 +3,7 @@ name: Build MikroWrt Firmware (Xiaomi 4C & 3C + AI Agent)
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
     inputs:
       openwrt_ver:
@@ -17,6 +18,14 @@ on:
         description: 'Override PACKAGES (kosongkan untuk default build.sh)'
         required: false
         default: ''
+      publish_release:
+        description: 'Publikasikan hasil build ke GitHub Releases'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
 
 env:
   CLAWDGET_REF: e2be7629362e6321a32f4fda49f1b9947e2775cb
@@ -34,14 +43,21 @@ jobs:
           sh -n scripts/build.sh
           sh -n scripts/build-clawdget.sh
           sh -n scripts/setup-vps.sh
+          sh -n scripts/flash.sh
           sh -n openwrt/files/etc/init.d/mikrowrt
           sh -n openwrt/files/etc/uci-defaults/99-mikrowrt
           sh -n openwrt/files/usr/bin/mikrowrt-ai
           sh -n openwrt/files/usr/bin/mikrowrt-confirm
+          sh -n openwrt/files/usr/bin/mikrowrt-setup
           sh -n openwrt/files/usr/libexec/mikrowrt/safe-apply
           sh -n openwrt/files/usr/libexec/mikrowrt/set-sqm
           sh -n openwrt/files/usr/libexec/mikrowrt/set-wifi
           sh -n openwrt/files/usr/libexec/mikrowrt/diag-net
+
+          # Pastikan wizard setup tetap ringan (< 5 KB)
+          SETUP_SZ="$(stat -c%s openwrt/files/usr/bin/mikrowrt-setup)"
+          echo "mikrowrt-setup size: $SETUP_SZ bytes"
+          [ "$SETUP_SZ" -lt 5120 ]
 
       - name: Install build dependencies
         run: |
@@ -173,6 +189,7 @@ jobs:
           sh scripts/build.sh
 
       - name: Package firmware artifacts & checksums
+        id: pkg
         env:
           OPENWRT_VER: ${{ steps.owrt.outputs.version }}
           TARGET_PROFILES: ${{ inputs.profiles }}
@@ -193,13 +210,18 @@ jobs:
 
           DAEMON_PATH="daemon-rust/target/mipsel-unknown-linux-musl/release/mikrowrt-daemon"
           CLAW_PATH="openwrt/files/usr/bin/clawdget"
+          DAEMON_BYTES="$(stat -c%s "$DAEMON_PATH")"
+          CLAW_BYTES="$(stat -c%s "$CLAW_PATH")"
+          echo "daemon_bytes=$DAEMON_BYTES" >> "$GITHUB_OUTPUT"
+          echo "clawdget_bytes=$CLAW_BYTES" >> "$GITHUB_OUTPUT"
+
           {
             echo "OpenWrt Version   : $OPENWRT_VER"
             echo "Target Profiles   : $PROFILES (ramips/mt76x8)"
-            echo "mikrowrt-daemon   : $(stat -c%s "$DAEMON_PATH") bytes"
+            echo "mikrowrt-daemon   : $DAEMON_BYTES bytes"
             echo "  File            : $(file "$DAEMON_PATH")"
             echo "  FP ABI          : $(readelf -A "$DAEMON_PATH" | grep 'Tag_GNU_MIPS_ABI_FP' | xargs)"
-            echo "clawdget (AI)     : $(stat -c%s "$CLAW_PATH") bytes (ref: ${CLAWDGET_REF})"
+            echo "clawdget (AI)     : $CLAW_BYTES bytes (ref: ${CLAWDGET_REF})"
             echo "  File            : $(file "$CLAW_PATH")"
             echo "  FP ABI          : $(readelf -A "$CLAW_PATH" | grep 'Tag_GNU_MIPS_ABI_FP' | xargs)"
             echo ""
@@ -223,3 +245,63 @@ jobs:
           name: mikrowrt-xiaomi-firmware
           path: release-out/
           retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENWRT_VER: ${{ steps.owrt.outputs.version }}
+          DAEMON_BYTES: ${{ steps.pkg.outputs.daemon_bytes }}
+          CLAW_BYTES: ${{ steps.pkg.outputs.clawdget_bytes }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v24.10-${OPENWRT_VER}-$(date -u +%Y%m%d-%H%M)"
+          fi
+
+          NOTES_FILE="$GITHUB_WORKSPACE/release-notes.md"
+          {
+            echo "## MikroWrt ${TAG} — OpenWrt ${OPENWRT_VER} (\`ramips/mt76x8\`)"
+            echo ""
+            echo "Firmware ringan khusus **Xiaomi Mi Router 4C (R4CM)** & **Xiaomi Mi Router 3C (R3L)** (MT7628AN MIPS32r2 *soft-float*, 64 MB RAM, 16 MB Flash)."
+            echo ""
+            echo "### Ringkasan Build & Binary"
+            echo "- **Basis OpenWrt:** \`${OPENWRT_VER}\` (Kernel 6.6, tanpa LuCI/Python/Node.js)"
+            echo "- **\`mikrowrt-daemon\` (Rust static soft-float):** \`${DAEMON_BYTES}\` byte"
+            echo "- **\`clawdget\` (AI Agent C99 static soft-float):** \`${CLAW_BYTES}\` byte (\`ref: ${CLAWDGET_REF}\`)"
+            echo "- **Paket utama:** \`ca-bundle\`, \`sqm-scripts\`, \`kmod-sched-cake\`, \`mwan3\`, \`iptables-nft\`, \`ppp-mod-pppoe\`"
+            echo ""
+            echo "### Peringatan Offset Partisi Breed (WAJIB DIPERHATIKAN)"
+            echo "> **Jangan pernah** flash ke offset \`0x50000\` atau \`0x40000\` karena akan menimpa partisi \`factory\` (kalibrasi WiFi EEPROM & MAC address)!"
+            echo ""
+            echo "| Model Router | Profil OpenWrt | Offset \`firmware\` (OpenWrt 24.10) | Offset \`factory\` (Jangan Ditimpa!) |"
+            echo "|---|---|---|---|"
+            echo "| **Xiaomi Mi Router 3C (R3L)** | \`xiaomi_miwifi-3c\` | \`0x140000\` (\`15104 KB\`) | \`0x50000\` (\`64 KB\`) |"
+            echo "| **Xiaomi Mi Router 4C (R4CM)** | \`xiaomi_mi-router-4c\` | \`0x160000\` (\`14976 KB\`) | \`0x40000\` (\`64 KB\`) |"
+            echo ""
+            echo "### Checksum SHA-256"
+            echo '```text'
+            cat "$GITHUB_WORKSPACE/release-out/SHA256SUMS.txt"
+            echo '```'
+            echo ""
+            echo "### Instalasi Cepat (Dari OpenWrt via SSH)"
+            echo '```powershell'
+            echo '# Windows PowerShell:'
+            echo '.\scripts\flash.ps1 -Latest'
+            echo '```'
+            echo '```sh'
+            echo '# Linux / macOS:'
+            echo 'sh scripts/flash.sh --latest'
+            echo '```'
+            echo "Setelah router reboot, jalankan \`mikrowrt-setup\` via SSH untuk wizard pengaturan awal."
+          } > "$NOTES_FILE"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$GITHUB_WORKSPACE/release-out"/* --clobber
+            gh release edit "$TAG" --title "MikroWrt ${TAG} (OpenWrt ${OPENWRT_VER})" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" "$GITHUB_WORKSPACE/release-out"/* \
+              --title "MikroWrt ${TAG} (OpenWrt ${OPENWRT_VER})" \
+              --notes-file "$NOTES_FILE"
+          fi
