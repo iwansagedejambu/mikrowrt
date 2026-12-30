@@ -26,15 +26,15 @@
 ### 1. Firmware OpenWrt Ramping (Tahap 1)
 Image dibangun dengan OpenWrt Image Builder memakai profil paket khusus agar RAM 64 MB tetap lega:
 - **Ditambahkan:**
+  - `luci-light` + `luci-app-sqm` + `luci-app-mwan3` — Web UI LuCI super ringan **mode on-demand** (tanpa `luci-ssl`, LAN-only HTTP `192.168.1.1:80`, **mati default saat boot = 0 MB RAM** saat harian; aktifkan kapan saja via `mikrowrt-ui on`).
   - `ca-bundle` — bundel sertifikat CA TLS untuk koneksi HTTPS aman ke API LLM (DeepSeek, OpenRouter, OpenAI, Gemini, dll.).
   - `sqm-scripts` + `kmod-sched-cake` — antrian pintar (AQM CAKE) untuk anti-*bufferbloat* dan kestabilan latensi.
   - `mwan3` + `iptables-nft` — *multi-WAN load balancing* & *failover* yang kompatibel dengan `firewall4` (`nftables`) di OpenWrt 24.10.
   - `ppp` + `ppp-mod-pppoe` — dukungan penuh WAN **DHCP** maupun **PPPoE** (opsional bisa dibuang jika 100% DHCP).
   - `mikrowrt-daemon` — daemon HTTP API ringan bawaan di `/usr/sbin/mikrowrt-daemon`.
-  - `clawdget` + `mikrowrt-ai` + helper & auto-rollback — asisten konfigurasi router berbasis AI dalam C99 statis (~600 KB, < 1 MB RAM, tanpa Python/Node.js).
+  - `clawdget` + `mikrowrt-ai` + helper & auto-rollback — asisten konfigurasi router berbasis AI dalam C99 statis (~731 KB, < 1 MB RAM, tanpa Python/Node.js).
 - **Dihapus untuk hemat RAM & Flash:**
-  - `-luci`, `-luci-base`, `-uhttpd` (tanpa Web UI LuCI bawaan; manajemen lewat SSH/UCI dan API daemon).
-  - `-odhcp6c`, `-odhcpd-ipv6only` (tanpa layanan IPv6 DHCPv6).
+  - `-odhcp6c`, `-odhcpd-ipv6only` (tanpa layanan IPv6 DHCPv6), tanpa `luci-ssl` (TLS Web UI), tanpa Python/Node.js.
 
 ### 2. `mikrowrt-daemon` (Rust Native, Zero Dependency)
 - Ditulis murni menggunakan Rust `std` (tanpa crate eksternal) dan dikompilasi dengan profil ukuran minimal (`opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`).
@@ -78,7 +78,8 @@ mikrowrt/
 │           ├── bin/
 │           │   ├── mikrowrt-ai             # Wrapper aman clawdget (cek NTP/RTC, wajib y/n, blokir -y)
 │           │   ├── mikrowrt-confirm        # Konfirmasi perubahan & batalkan timer auto-rollback
-│           │   └── mikrowrt-setup          # Wizard setup interaktif ringan (POSIX ash, < 5 KB)
+│           │   ├── mikrowrt-setup          # Wizard setup interaktif ringan (POSIX ash, < 5 KB)
+│           │   └── mikrowrt-ui             # Kontrol Web UI LuCI Light on-demand (on/off/status/boot)
 │           └── libexec/mikrowrt/
 │               ├── safe-apply              # Dead-man's switch backup & auto-rollback 90 detik
 │               ├── set-sqm                 # Helper tervalidasi SQM CAKE (88% kbit/s, overhead, matikan offload)
@@ -173,10 +174,10 @@ Proyek ini sudah memiliki workflow CI di [`.github/workflows/build.yml`](.github
      # Build khusus Xiaomi Mi Router 3C (R3L) saja
      gh workflow run build.yml -f profiles="xiaomi_miwifi-3c"
 
-     # Contoh override tanpa PPPoE (khusus WAN 100% DHCP)
+     # Contoh override tanpa PPPoE (khusus WAN 100% DHCP, tetap dengan LuCI Light on-demand)
      gh workflow run build.yml \
        -f profiles="xiaomi_miwifi-3c" \
-       -f packages="-luci -luci-base -uhttpd -odhcp6c -odhcpd-ipv6only -ppp -ppp-mod-pppoe sqm-scripts kmod-sched-cake mwan3 iptables-nft"
+       -f packages="-odhcp6c -odhcpd-ipv6only -ppp -ppp-mod-pppoe ca-bundle luci-light luci-app-sqm luci-app-mwan3 sqm-scripts kmod-sched-cake mwan3 iptables-nft"
      ```
 3. **Unduh hasil firmware `.bin` ke PC lokal:**
    ```sh
@@ -316,10 +317,38 @@ Status LED mengikuti definisi *Device Tree* resmi OpenWrt 24.10:
 
 ## Konfigurasi & Penggunaan Setelah Boot
 
-Karena firmware ini **tidak menyertakan LuCI**, seluruh konfigurasi dilakukan lewat SSH + UCI. Setelah router menyala, hubungkan PC ke port LAN dan masuk via SSH:
+Kamu bisa mengatur MikroWrt lewat **3 cara**: wizard interaktif (`mikrowrt-setup`), **Web UI LuCI Light on-demand (`mikrowrt-ui on`)**, atau SSH + UCI / `mikrowrt-ai`. Setelah router menyala, hubungkan PC ke port LAN dan masuk via SSH:
 ```sh
 ssh root@192.168.1.1
 ```
+
+### Web UI LuCI Light (Mode On-Demand — 0 MB RAM Saat Tidak Dipakai)
+Firmware ini menyertakan `luci-light`, `luci-app-sqm`, dan `luci-app-mwan3` (tanpa `luci-ssl`, hanya LAN HTTP di `192.168.1.1:80`). Secara bawaan **`uhttpd` dinonaktifkan saat boot** agar seluruh RAM 64 MB fokus untuk WiFi, SQM CAKE, dan `mwan3`.
+
+Nyalakan Web UI hanya saat dibutuhkan lewat perintah **`mikrowrt-ui`**:
+```sh
+# Nyalakan LuCI selama 30 menit (default), otomatis mati setelah waktu habis
+mikrowrt-ui on
+
+# Atau tentukan durasi khusus, misal 15 menit:
+mikrowrt-ui on 15
+
+# Cek status LuCI & sisa waktu auto-stop:
+mikrowrt-ui status
+
+# Matikan segera setelah selesai (kembali 0 MB RAM):
+mikrowrt-ui off
+
+# Opsional: aktifkan / matikan permanen setiap boot
+mikrowrt-ui enable-boot
+mikrowrt-ui disable-boot
+```
+Setelah menjalankan `mikrowrt-ui on`, buka browser ke **`http://192.168.1.1`** (login user `root` dengan password yang diatur via `passwd` / `mikrowrt-setup`):
+- **Atur SSID, Password & Channel WiFi:** menu **Network → Wireless**
+- **Atur SQM CAKE (anti-bufferbloat):** menu **Network → SQM QoS**
+- **Atur Multi-WAN Failover / Load Balance:** menu **Network → MultiWAN Manager (`mwan3`)**
+
+> *Catatan:* Setelah selesai mengatur lewat browser, jalankan `mikrowrt-ui off` (atau tunggu auto-stop) agar RAM kembali lega.
 
 ### 1. Pengaturan Awal Wajib (Password, WAN, & WiFi)
 ```sh

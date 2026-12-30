@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 
+# Pulihkan stty echo & bersihkan staging UCI network bila user menekan Ctrl+C
+trap 'stty echo 2>/dev/null || true' EXIT
+trap 'stty echo 2>/dev/null || true; uci revert network 2>/dev/null || true; exit 130' INT TERM
+
 # mikrowrt-setup: Wizard setup interaktif MikroWrt (POSIX ash, < 5 KB)
 NEED_NET=0
 

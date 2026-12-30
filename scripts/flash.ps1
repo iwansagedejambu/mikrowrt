@@ -50,13 +50,15 @@ function Invoke-SshBinaryDownload {
     $proc.StartInfo = $psi
     [void]$proc.Start()
 
+    # Baca stderr secara asinkron SEBELUM CopyTo agar tidak deadlock jika buffer stderr penuh
+    $errTask = $proc.StandardError.ReadToEndAsync()
     $fs = [System.IO.File]::Open($OutFile, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
     try {
         $proc.StandardOutput.BaseStream.CopyTo($fs)
     } finally {
         $fs.Close()
     }
-    $stderr = $proc.StandardError.ReadToEnd()
+    $stderr = $errTask.GetAwaiter().GetResult()
     $proc.WaitForExit()
     if ($proc.ExitCode -ne 0) {
         throw "SSH backup gagal (exit $($proc.ExitCode)): $stderr"
@@ -147,9 +149,11 @@ try {
         $gotFactory = $false
 
         foreach ($line in $mtdLines) {
-            if ($line -match '^(mtd\d+):\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+"([^"]+)"') {
+            if ($line -match '^(mtd\d+):\s+([0-9a-fA-F]+)\s+[0-9a-fA-F]+\s+"([^"]+)"') {
                 $dev = $Matches[1]
-                $label = $Matches[2].Trim()
+                $hexSize = $Matches[2]
+                $expectedSize = [Convert]::ToInt64($hexSize, 16)
+                $label = $Matches[3].Trim()
                 $labelLc = $label.ToLowerInvariant()
                 $want = $false
 
@@ -162,13 +166,13 @@ try {
                 if ($want) {
                     $safeLbl = ($labelLc -replace '[^a-z0-9_-]', '_')
                     $outPath = Join-Path $BackupDir "${dev}_${safeLbl}.bin"
-                    Write-Host "      -> Backup /dev/$dev ($label)..."
+                    Write-Host "      -> Backup /dev/$dev ($label, expected $expectedSize byte)..."
                     Invoke-SshBinaryDownload -RemoteTarget $Target -RemoteCmd "dd if=/dev/$dev bs=65536 2>/dev/null" -OutFile $outPath
                     $len = (Get-Item $outPath).Length
-                    if ($len -le 0) {
-                        throw "Backup /dev/$dev ($label) menghasilkan 0 byte! Proses dibatalkan."
+                    if ($len -ne $expectedSize) {
+                        throw "Backup /dev/$dev ($label) terpotong/tidak valid! Aktual=$len byte, Seharusnya=$expectedSize byte (0x$hexSize). Proses dibatalkan."
                     }
-                    Write-Host "         OK ($len byte)" -ForegroundColor Green
+                    Write-Host "         OK ($len / $expectedSize byte)" -ForegroundColor Green
                 }
             }
         }
@@ -239,7 +243,27 @@ try {
     }
 
     Write-Host "[4/4] Menjalankan sysupgrade -n /tmp/fw.bin (JANGAN CABUT DAYA ROUTER)..." -ForegroundColor Cyan
-    & ssh @SshOpts $Target "sysupgrade -n /tmp/fw.bin" | Out-Null
+    # Tangani exit code 255 / non-zero saat router langsung memutus SSH untuk reboot (PowerShell 7.3+ compatible)
+    $prevEap = $ErrorActionPreference
+    $prevNative = $null
+    if (Test-Path Variable:\PSNativeCommandUseErrorActionPreference) {
+        $prevNative = $PSNativeCommandUseErrorActionPreference
+        $PSNativeCommandUseErrorActionPreference = $false
+    }
+    $ErrorActionPreference = "Continue"
+    try {
+        & ssh @SshOpts $Target "sysupgrade -n /tmp/fw.bin" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 255) {
+            Write-Host "[INFO] SSH keluar dengan kode $LASTEXITCODE (wajar bila router langsung reboot)." -ForegroundColor Yellow
+        }
+    } catch {
+        Write-Host "[INFO] Koneksi SSH terputus karena router mulai reboot." -ForegroundColor Yellow
+    } finally {
+        $ErrorActionPreference = $prevEap
+        if ($null -ne $prevNative) {
+            $PSNativeCommandUseErrorActionPreference = $prevNative
+        }
+    }
 
     Write-Host ""
     Write-Host "================================================================" -ForegroundColor Green

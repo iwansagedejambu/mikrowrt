@@ -6,10 +6,24 @@ chmod 755 /usr/sbin/mikrowrt-daemon \
           /usr/bin/mikrowrt-ai \
           /usr/bin/mikrowrt-confirm \
           /usr/bin/mikrowrt-setup \
+          /usr/bin/mikrowrt-ui \
           /usr/libexec/mikrowrt/safe-apply \
           /usr/libexec/mikrowrt/set-sqm \
           /usr/libexec/mikrowrt/set-wifi \
           /usr/libexec/mikrowrt/diag-net 2>/dev/null || true
+
+# Konfigurasi LuCI Light (uhttpd): LAN-only HTTP (192.168.1.1:80) & mati default saat boot (on-demand)
+if uci -q get uhttpd.main >/dev/null 2>&1; then
+	uci -q delete uhttpd.main.listen_http || true
+	uci add_list uhttpd.main.listen_http='192.168.1.1:80'
+	uci -q delete uhttpd.main.listen_https || true
+	uci set uhttpd.main.redirect_https='0'
+	uci commit uhttpd
+fi
+if [ -x /etc/init.d/uhttpd ]; then
+	/etc/init.d/uhttpd disable
+	/etc/init.d/uhttpd stop
+fi
 
 /etc/init.d/mikrowrt enable
 

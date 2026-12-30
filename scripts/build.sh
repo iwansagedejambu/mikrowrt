@@ -17,9 +17,9 @@ if [ -n "${PROFILE:-}" ] && [ -z "${PROFILES:-}" ]; then
 fi
 PROFILES="${PROFILES:-xiaomi_mi-router-4c xiaomi_miwifi-3c}"
 
-# Paket Tahap 1 + AI TLS: tanpa LuCI/uhttpd/IPv6/USB; ca-bundle (TLS LLM API), SQM CAKE, mwan3 + iptables-nft
+# Paket Tahap 1 + AI TLS + LuCI Light on-demand: tanpa IPv6/USB/luci-ssl; ca-bundle, luci-light, SQM CAKE, mwan3 + iptables-nft
 # Tambahkan "-ppp -ppp-mod-pppoe" ke PACKAGES jika WAN 100% DHCP (bukan PPPoE).
-PACKAGES="${PACKAGES:--luci -luci-base -uhttpd -odhcp6c -odhcpd-ipv6only ca-bundle sqm-scripts kmod-sched-cake mwan3 iptables-nft}"
+PACKAGES="${PACKAGES:--odhcp6c -odhcpd-ipv6only ca-bundle luci-light luci-app-sqm luci-app-mwan3 sqm-scripts kmod-sched-cake mwan3 iptables-nft}"
 
 cd "$ROOT/daemon-rust"
 
@@ -89,6 +89,7 @@ chmod 755 "$ROOT/openwrt/files/usr/sbin/mikrowrt-daemon" \
           "$ROOT/openwrt/files/usr/bin/mikrowrt-ai" \
           "$ROOT/openwrt/files/usr/bin/mikrowrt-confirm" \
           "$ROOT/openwrt/files/usr/bin/mikrowrt-setup" \
+          "$ROOT/openwrt/files/usr/bin/mikrowrt-ui" \
           "$ROOT/openwrt/files/usr/libexec/mikrowrt/safe-apply" \
           "$ROOT/openwrt/files/usr/libexec/mikrowrt/set-sqm" \
           "$ROOT/openwrt/files/usr/libexec/mikrowrt/set-wifi" \

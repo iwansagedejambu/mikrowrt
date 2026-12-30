@@ -187,6 +187,8 @@ if [ "$SKIP_BACKUP" -eq 0 ]; then
 		case "$line" in
 			mtd[0-9]*:*)
 				DEV="$(printf '%s\n' "$line" | cut -d: -f1)"
+				HEX_SZ="$(printf '%s\n' "$line" | awk '{print $2}')"
+				EXP_SZ=$(( 0x$HEX_SZ ))
 				LABEL="$(printf '%s\n' "$line" | sed -n 's/.*" *\([^"]*\) *".*/\1/p')"
 				LABEL_LC="$(printf '%s' "$LABEL" | tr 'A-Z' 'a-z')"
 				WANT=0
@@ -198,15 +200,16 @@ if [ "$SKIP_BACKUP" -eq 0 ]; then
 				if [ "$WANT" -eq 1 ]; then
 					SAFE_LBL="$(printf '%s' "$LABEL_LC" | tr -c 'a-z0-9_-' '_')"
 					OUT_F="$BACKUP_DIR/${DEV}_${SAFE_LBL}.bin"
-					echo "      -> Backup /dev/${DEV} (${LABEL})..."
+					echo "      -> Backup /dev/${DEV} (${LABEL}, expected ${EXP_SZ} byte)..."
+					# Gunakan ssh -n agar stdin loop ($MTD_TABLE) tidak tersedot oleh ssh
 					# shellcheck disable=SC2086
-					ssh $SSH_OPTS "$TARGET" "dd if=/dev/${DEV} bs=65536 2>/dev/null" > "$OUT_F"
+					ssh -n $SSH_OPTS "$TARGET" "dd if=/dev/${DEV} bs=65536 2>/dev/null" > "$OUT_F"
 					SZ="$(wc -c < "$OUT_F" | tr -d ' ')"
-					if [ "$SZ" -le 0 ]; then
-						echo "[ERROR] Backup /dev/${DEV} (${LABEL}) menghasilkan 0 byte! Proses dibatalkan." >&2
+					if [ "$SZ" -ne "$EXP_SZ" ]; then
+						echo "[ERROR] Backup /dev/${DEV} (${LABEL}) terpotong/tidak valid! Aktual=${SZ} byte, Seharusnya=${EXP_SZ} byte (0x${HEX_SZ}). Proses dibatalkan." >&2
 						exit 1
 					fi
-					echo "         OK ($SZ byte)"
+					echo "         OK ($SZ / $EXP_SZ byte)"
 				fi
 				;;
 		esac

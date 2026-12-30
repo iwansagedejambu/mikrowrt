@@ -29,7 +29,7 @@ permissions:
 
 env:
   CLAWDGET_REF: e2be7629362e6321a32f4fda49f1b9947e2775cb
-  DEFAULT_PACKAGES: "-luci -luci-base -uhttpd -odhcp6c -odhcpd-ipv6only ca-bundle sqm-scripts kmod-sched-cake mwan3 iptables-nft"
+  DEFAULT_PACKAGES: "-odhcp6c -odhcpd-ipv6only ca-bundle luci-light luci-app-sqm luci-app-mwan3 sqm-scripts kmod-sched-cake mwan3 iptables-nft"
 
 jobs:
   build-firmware:
@@ -49,6 +49,7 @@ jobs:
           sh -n openwrt/files/usr/bin/mikrowrt-ai
           sh -n openwrt/files/usr/bin/mikrowrt-confirm
           sh -n openwrt/files/usr/bin/mikrowrt-setup
+          sh -n openwrt/files/usr/bin/mikrowrt-ui
           sh -n openwrt/files/usr/libexec/mikrowrt/safe-apply
           sh -n openwrt/files/usr/libexec/mikrowrt/set-sqm
           sh -n openwrt/files/usr/libexec/mikrowrt/set-wifi
@@ -267,10 +268,11 @@ jobs:
             echo "Firmware ringan khusus **Xiaomi Mi Router 4C (R4CM)** & **Xiaomi Mi Router 3C (R3L)** (MT7628AN MIPS32r2 *soft-float*, 64 MB RAM, 16 MB Flash)."
             echo ""
             echo "### Ringkasan Build & Binary"
-            echo "- **Basis OpenWrt:** \`${OPENWRT_VER}\` (Kernel 6.6, tanpa LuCI/Python/Node.js)"
+            echo "- **Basis OpenWrt:** \`${OPENWRT_VER}\` (Kernel 6.6, tanpa Python/Node.js/\`luci-ssl\`)"
             echo "- **\`mikrowrt-daemon\` (Rust static soft-float):** \`${DAEMON_BYTES}\` byte"
             echo "- **\`clawdget\` (AI Agent C99 static soft-float):** \`${CLAW_BYTES}\` byte (\`ref: ${CLAWDGET_REF}\`)"
-            echo "- **Paket utama:** \`ca-bundle\`, \`sqm-scripts\`, \`kmod-sched-cake\`, \`mwan3\`, \`iptables-nft\`, \`ppp-mod-pppoe\`"
+            echo "- **Web UI:** \`luci-light\` + \`luci-app-sqm\` + \`luci-app-mwan3\` (mode **on-demand** LAN-only HTTP, mati default saat boot = 0 MB RAM; nyalakan lewat \`mikrowrt-ui on [menit]\`)"
+            echo "- **Paket jaringan:** \`ca-bundle\`, \`sqm-scripts\`, \`kmod-sched-cake\`, \`mwan3\`, \`iptables-nft\`, \`ppp-mod-pppoe\`"
             echo ""
             echo "### Peringatan Offset Partisi Breed (WAJIB DIPERHATIKAN)"
             echo "> **Jangan pernah** flash ke offset \`0x50000\` atau \`0x40000\` karena akan menimpa partisi \`factory\` (kalibrasi WiFi EEPROM & MAC address)!"

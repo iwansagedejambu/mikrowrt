@@ -1,0 +1,187 @@
+#!/bin/sh
+set -eu
+
+# mikrowrt-ui: Kontrol Web UI LuCI Light mode on-demand (0 MB RAM saat mati)
+#
+# Penggunaan:
+#   mikrowrt-ui on [menit]    Nyalakan LuCI sementara (default 30 menit, lalu auto-stop)
+#   mikrowrt-ui off           Matikan LuCI segera & batalkan timer auto-stop
+#   mikrowrt-ui status        Cek status uhttpd, boot policy, dan sisa waktu timer
+#   mikrowrt-ui enable-boot   Aktifkan LuCI permanen setiap kali router boot
+#   mikrowrt-ui disable-boot  Nonaktifkan LuCI saat boot (kembali ke mode on-demand)
+
+PID_FILE="/tmp/mikrowrt-ui-timer.pid"
+DEADLINE_FILE="/tmp/mikrowrt-ui-timer.deadline"
+DEFAULT_MIN=30
+
+usage() {
+	cat <<EOF
+Penggunaan: $0 <perintah> [opsi]
+
+Perintah:
+  on [menit]    Nyalakan Web UI LuCI sementara (default: ${DEFAULT_MIN} menit)
+  off           Matikan Web UI LuCI & batalkan timer auto-stop
+  status        Tampilkan status LuCI & sisa waktu auto-stop
+  enable-boot   Aktifkan LuCI otomatis saat router boot
+  disable-boot  Nonaktifkan LuCI saat boot (hemat RAM, mode on-demand)
+EOF
+	exit 1
+}
+
+stop_timer() {
+	if [ -f "$PID_FILE" ]; then
+		OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+		if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+			kill "$OLD_PID" 2>/dev/null || true
+		fi
+		rm -f "$PID_FILE" "$DEADLINE_FILE"
+	fi
+}
+
+is_pos_int() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+		*) [ "$1" -gt 0 ] ;;
+	esac
+}
+
+is_uhttpd_running() {
+	if command -v pgrep >/dev/null 2>&1; then
+		pgrep -x uhttpd >/dev/null 2>&1
+	elif command -v pidof >/dev/null 2>&1; then
+		pidof uhttpd >/dev/null 2>&1
+	else
+		# shellcheck disable=SC2009
+		ps w 2>/dev/null | grep -v grep | grep -q '/usr/sbin/uhttpd'
+	fi
+}
+
+lan_ip() {
+	uci -q get network.lan.ipaddr 2>/dev/null || echo "192.168.1.1"
+}
+
+CMD="${1:-status}"
+
+case "$CMD" in
+	on)
+		MENIT="${2:-$DEFAULT_MIN}"
+		is_pos_int "$MENIT" || { echo "[ERROR] Durasi menit harus bilangan bulat positif." >&2; exit 1; }
+		SECS=$(( MENIT * 60 ))
+
+		if [ ! -x /etc/init.d/uhttpd ]; then
+			echo "[ERROR] Layanan uhttpd tidak ditemukan di /etc/init.d/uhttpd." >&2
+			exit 1
+		fi
+
+		# Pastikan rpcd aktif agar RPC LuCI (ubus) bekerja normal
+		if [ -x /etc/init.d/rpcd ]; then
+			/etc/init.d/rpcd start >/dev/null 2>&1 || true
+		fi
+
+		/etc/init.d/uhttpd start
+
+		# Hentikan timer lama jika ada, lalu mulai timer auto-stop baru
+		stop_timer
+		DEADLINE=$(( $(date +%s) + SECS ))
+		printf '%s\n' "$DEADLINE" > "$DEADLINE_FILE"
+
+		(
+			trap '' HUP
+			sleep "$SECS"
+			/etc/init.d/uhttpd stop >/dev/null 2>&1 || true
+			rm -f "$PID_FILE" "$DEADLINE_FILE"
+			logger -t mikrowrt-ui "Auto-stop timer selesai (${MENIT} menit); uhttpd dimatikan untuk hemat RAM."
+		) </dev/null >/dev/null 2>&1 &
+
+		TIMER_PID=$!
+		printf '%s\n' "$TIMER_PID" > "$PID_FILE"
+
+		IP="$(lan_ip)"
+		logger -t mikrowrt-ui "LuCI dinyalakan (on-demand ${MENIT} menit, PID timer: ${TIMER_PID})."
+		echo "[OK] Web UI LuCI Light AKTIF (LAN-only HTTP)."
+		echo "     Akses browser : http://${IP}"
+		echo "     Auto-stop     : ${MENIT} menit dari sekarang (PID timer: ${TIMER_PID})"
+		echo "     Matikan manual: mikrowrt-ui off"
+		;;
+
+	off)
+		stop_timer
+		if [ -x /etc/init.d/uhttpd ]; then
+			/etc/init.d/uhttpd stop >/dev/null 2>&1 || true
+		fi
+		logger -t mikrowrt-ui "LuCI dimatikan manual (mikrowrt-ui off)."
+		echo "[OK] Web UI LuCI dimatikan dan timer auto-stop dibersihkan (0 MB RAM terpakai)."
+		;;
+
+	status)
+		IP="$(lan_ip)"
+		if is_uhttpd_running; then
+			STATE="AKTIF (http://${IP})"
+		else
+			STATE="MATI (hemat RAM)"
+		fi
+
+		BOOT="disabled (on-demand)"
+		if [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd enabled 2>/dev/null; then
+			BOOT="enabled (aktif otomatis saat boot)"
+		fi
+
+		TIMER_INFO="tidak ada"
+		if [ -f "$PID_FILE" ]; then
+			TPID="$(cat "$PID_FILE" 2>/dev/null || true)"
+			if [ -n "$TPID" ] && kill -0 "$TPID" 2>/dev/null; then
+				if [ -f "$DEADLINE_FILE" ]; then
+					NOW="$(date +%s)"
+					DL="$(cat "$DEADLINE_FILE" 2>/dev/null || echo "$NOW")"
+					REM=$(( DL - NOW ))
+					[ "$REM" -lt 0 ] && REM=0
+					REM_M=$(( REM / 60 ))
+					REM_S=$(( REM % 60 ))
+					TIMER_INFO="aktif (sisa ~${REM_M}m ${REM_S}s, PID: ${TPID})"
+				else
+					TIMER_INFO="aktif (PID: ${TPID})"
+				fi
+			else
+				rm -f "$PID_FILE" "$DEADLINE_FILE"
+			fi
+		fi
+
+		echo "=== Status MikroWrt Web UI (LuCI Light) ==="
+		echo " Status uhttpd : $STATE"
+		echo " Mode Boot     : $BOOT"
+		echo " Auto-Stop     : $TIMER_INFO"
+		;;
+
+	enable-boot)
+		stop_timer
+		if [ -x /etc/init.d/rpcd ]; then
+			/etc/init.d/rpcd enable >/dev/null 2>&1 || true
+			/etc/init.d/rpcd start >/dev/null 2>&1 || true
+		fi
+		/etc/init.d/uhttpd enable
+		/etc/init.d/uhttpd start
+		IP="$(lan_ip)"
+		logger -t mikrowrt-ui "LuCI diaktifkan permanen saat boot (enable-boot)."
+		echo "[OK] LuCI diaktifkan permanen setiap boot (http://${IP})."
+		echo "     Catatan: gunakan 'mikrowrt-ui disable-boot' jika ingin kembali hemat RAM 64 MB."
+		;;
+
+	disable-boot)
+		stop_timer
+		if [ -x /etc/init.d/uhttpd ]; then
+			/etc/init.d/uhttpd disable
+			/etc/init.d/uhttpd stop >/dev/null 2>&1 || true
+		fi
+		logger -t mikrowrt-ui "LuCI dinonaktifkan saat boot (disable-boot / on-demand)."
+		echo "[OK] LuCI dinonaktifkan saat boot dan dimatikan (kembali ke mode on-demand)."
+		;;
+
+	-h|--help|help)
+		usage
+		;;
+
+	*)
+		echo "[ERROR] Perintah tidak dikenal: '$CMD'" >&2
+		usage
+		;;
+esac
