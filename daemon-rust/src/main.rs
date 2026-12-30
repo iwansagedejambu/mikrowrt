@@ -93,6 +93,10 @@ fn handle(mut stream: TcpStream, token: &str) {
         ("GET", "/health") => (200, "OK", "{\"status\":\"ok\"}".to_string()),
         ("GET", "/metrics") if auth_ok => (200, "OK", metrics_json()),
         ("GET", "/metrics") => (401, "Unauthorized", "{\"error\":\"unauthorized\"}".to_string()),
+        ("GET", "/status/summary") if auth_ok => (200, "OK", status_summary_json()),
+        ("GET", "/status/summary") => {
+            (401, "Unauthorized", "{\"error\":\"unauthorized\"}".to_string())
+        }
         _ => (404, "Not Found", "{\"error\":\"not found\"}".to_string()),
     };
 
@@ -168,5 +172,57 @@ fn metrics_json() -> String {
 
     format!(
         "{{\"mem_total_kb\":{mem_total},\"mem_free_kb\":{mem_free},\"mem_available_kb\":{mem_avail},\"interfaces\":[{ifaces}]}}"
+    )
+}
+
+fn read_uptime_sec() -> u64 {
+    std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|t| t.split_whitespace().next().map(str::to_string))
+        .and_then(|first| first.split('.').next().and_then(|s| s.parse::<u64>().ok()))
+        .unwrap_or(0)
+}
+
+fn sanitize_decimal(tok: Option<&str>) -> String {
+    let Some(s) = tok else {
+        return "0.00".to_string();
+    };
+    let valid = !s.is_empty()
+        && s.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && s.bytes().filter(|&b| b == b'.').count() <= 1
+        && !s.starts_with('.')
+        && !s.ends_with('.');
+    if valid {
+        s.to_string()
+    } else {
+        "0.00".to_string()
+    }
+}
+
+fn read_loadavg() -> (String, String, String) {
+    if let Ok(text) = std::fs::read_to_string("/proc/loadavg") {
+        let mut parts = text.split_whitespace();
+        let l1 = sanitize_decimal(parts.next());
+        let l5 = sanitize_decimal(parts.next());
+        let l15 = sanitize_decimal(parts.next());
+        return (l1, l5, l15);
+    }
+    ("0.00".into(), "0.00".into(), "0.00".into())
+}
+
+fn read_dhcp_lease_count() -> usize {
+    std::fs::read_to_string("/tmp/dhcp.leases")
+        .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count())
+        .unwrap_or(0)
+}
+
+fn status_summary_json() -> String {
+    let uptime_sec = read_uptime_sec();
+    let (l1, l5, l15) = read_loadavg();
+    let (mem_total, mem_free, mem_avail) = read_meminfo();
+    let dhcp_leases = read_dhcp_lease_count();
+
+    format!(
+        "{{\"uptime_sec\":{uptime_sec},\"loadavg\":[{l1},{l5},{l15}],\"mem_total_kb\":{mem_total},\"mem_free_kb\":{mem_free},\"mem_available_kb\":{mem_avail},\"dhcp_leases\":{dhcp_leases}}}"
     )
 }

@@ -1,0 +1,161 @@
+#!/bin/sh
+set -eu
+
+# safe-apply: Mekanisme Dead-Man's Switch (auto-rollback 90 detik) untuk perubahan UCI kritis
+#
+# Penggunaan:
+#   safe-apply [network] [wireless] [firewall] [sqm] [all]
+#   safe-apply --backup-only        (buat snapshot /etc/config sebelum edit manual)
+#   safe-apply --status             (cek sisa waktu rollback aktif)
+#
+# Cara kerja:
+#   1. Backup seluruh /etc/config/ ke /tmp/mikrowrt-rollback/config/ (jika belum ada snapshot aktif)
+#   2. Commit perubahan UCI yang tertunda (uci commit) & reload subsistem terkait
+#   3. Jalankan timer latar belakang 90 detik (tahan SIGHUP bila SSH terputus)
+#   4. Jika user TIDAK menjalankan 'mikrowrt-confirm' dalam 90 detik:
+#      otomatis kembalikan /etc/config/ dari backup lalu reload network/wireless/firewall/sqm.
+
+RB_DIR="/tmp/mikrowrt-rollback"
+CFG_BAK="$RB_DIR/config"
+PENDING="$RB_DIR/pending"
+PID_FILE="$RB_DIR/timer.pid"
+DEADLINE_FILE="$RB_DIR/deadline"
+TIMEOUT_SEC="${MIKROWRT_ROLLBACK_SEC:-90}"
+
+show_status() {
+	if [ ! -f "$PENDING" ]; then
+		echo "[INFO] Tidak ada auto-rollback aktif."
+		exit 0
+	fi
+	NOW="$(date +%s)"
+	DL="$(cat "$DEADLINE_FILE" 2>/dev/null || echo "$NOW")"
+	REM=$(( DL - NOW ))
+	[ "$REM" -lt 0 ] && REM=0
+	echo "[ACTIVE] Auto-rollback aktif (~${REM} detik tersisa). Jalankan 'mikrowrt-confirm' untuk mempertahankan perubahan."
+	exit 0
+}
+
+backup_config() {
+	umask 077
+	mkdir -p "$RB_DIR"
+	chmod 700 "$RB_DIR"
+	if [ ! -d "$CFG_BAK" ]; then
+		cp -a /etc/config "$CFG_BAK"
+		echo "[backup] Snapshot /etc/config/ disimpan ke $CFG_BAK"
+	else
+		echo "[backup] Menggunakan snapshot rollback yang sudah ada di $CFG_BAK"
+	fi
+}
+
+if [ "${1:-}" = "--status" ]; then
+	show_status
+fi
+
+if [ "${1:-}" = "--backup-only" ]; then
+	backup_config
+	exit 0
+fi
+
+# Hentikan timer lama jika ada (sambil mempertahankan snapshot config awal yang masih sehat)
+if [ -f "$PID_FILE" ]; then
+	OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+	if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+		kill "$OLD_PID" 2>/dev/null || true
+	fi
+	rm -f "$PID_FILE"
+fi
+
+# 1. Backup /etc/config/ SEBELUM uci commit menulis perubahan ke disk
+backup_config
+
+# Tentukan subsistem yang akan di-commit & di-reload
+if [ "$#" -eq 0 ] || [ "$1" = "all" ]; then
+	SUBSYSTEMS="network wireless firewall sqm"
+else
+	SUBSYSTEMS="$*"
+fi
+
+# 2. Pasang penanda pending + deadline + jalankan timer rollback 90 detik di background (tahan SIGHUP)
+NOW="$(date +%s)"
+DEADLINE=$(( NOW + TIMEOUT_SEC ))
+printf '%s\n' "$DEADLINE" > "$DEADLINE_FILE"
+printf '%s\n' "$SUBSYSTEMS" > "$PENDING"
+
+logger -t mikrowrt-rollback "Memulai safe-apply (${SUBSYSTEMS}); auto-rollback dalam ${TIMEOUT_SEC} detik jika tidak dikonfirmasi."
+
+(
+	trap '' HUP
+	ELAPSED=0
+	while [ "$ELAPSED" -lt "$TIMEOUT_SEC" ]; do
+		[ -f "$PENDING" ] || exit 0
+		sleep 2
+		ELAPSED=$(( ELAPSED + 2 ))
+	done
+
+	[ -f "$PENDING" ] || exit 0
+
+	logger -t mikrowrt-rollback "TIMEOUT ${TIMEOUT_SEC}s tanpa mikrowrt-confirm! Mengembalikan /etc/config/..."
+	if [ -d "$CFG_BAK" ]; then
+		cp -a "$CFG_BAK"/. /etc/config/
+		[ -f /etc/config/mikrowrt ] && chmod 600 /etc/config/mikrowrt
+	fi
+
+	rm -rf "$RB_DIR"
+
+	/etc/init.d/network reload >/dev/null 2>&1 || true
+	wifi reload >/dev/null 2>&1 || true
+	/etc/init.d/firewall reload >/dev/null 2>&1 || true
+	if [ -x /etc/init.d/sqm ]; then
+		/etc/init.d/sqm restart >/dev/null 2>&1 || true
+	fi
+	logger -t mikrowrt-rollback "Auto-rollback selesai; konfigurasi lama telah dipulihkan."
+) </dev/null >/dev/null 2>&1 &
+
+TIMER_PID=$!
+printf '%s\n' "$TIMER_PID" > "$PID_FILE"
+
+# 3. Commit UCI & reload subsistem yang diminta
+for SUB in $SUBSYSTEMS; do
+	case "$SUB" in
+		network)
+			uci commit network 2>/dev/null || true
+			/etc/init.d/network reload
+			;;
+		wireless)
+			uci commit wireless 2>/dev/null || true
+			wifi reload
+			;;
+		firewall)
+			uci commit firewall 2>/dev/null || true
+			/etc/init.d/firewall reload
+			;;
+		sqm)
+			uci commit sqm 2>/dev/null || true
+			if [ -x /etc/init.d/sqm ]; then
+				/etc/init.d/sqm enable
+				/etc/init.d/sqm restart
+			fi
+			;;
+		mwan3)
+			uci commit mwan3 2>/dev/null || true
+			if [ -x /etc/init.d/mwan3 ]; then
+				/etc/init.d/mwan3 enable
+				/etc/init.d/mwan3 restart
+			fi
+			;;
+		*)
+			uci commit "$SUB" 2>/dev/null || true
+			if [ -x "/etc/init.d/$SUB" ]; then
+				"/etc/init.d/$SUB" reload 2>/dev/null || "/etc/init.d/$SUB" restart 2>/dev/null || true
+			fi
+			;;
+	esac
+done
+
+echo ""
+echo "================================================================"
+echo "[SAFE-APPLY] Perubahan ($SUBSYSTEMS) telah diterapkan."
+echo "             Auto-rollback aktif selama ${TIMEOUT_SEC} detik (PID: ${TIMER_PID})."
+echo "             Jika koneksi masih normal, WAJIB jalankan:"
+echo "               mikrowrt-confirm"
+echo "================================================================"

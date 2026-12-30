@@ -1,8 +1,9 @@
 # Rust build artifacts
 daemon-rust/target/
 
-# Compiled daemon binary copied into OpenWrt overlay during build
+# Compiled binaries copied into OpenWrt overlay during build
 openwrt/files/usr/sbin/mikrowrt-daemon
+openwrt/files/usr/bin/clawdget
 
 # Downloaded / built firmware outputs
 dist/

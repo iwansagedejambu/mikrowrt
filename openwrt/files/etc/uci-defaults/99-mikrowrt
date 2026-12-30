@@ -1,5 +1,15 @@
 #!/bin/sh
-chmod +x /etc/init.d/mikrowrt
+chmod 600 /etc/config/mikrowrt
+chmod 755 /etc/init.d/mikrowrt
+chmod 755 /usr/sbin/mikrowrt-daemon \
+          /usr/bin/clawdget \
+          /usr/bin/mikrowrt-ai \
+          /usr/bin/mikrowrt-confirm \
+          /usr/libexec/mikrowrt/safe-apply \
+          /usr/libexec/mikrowrt/set-sqm \
+          /usr/libexec/mikrowrt/set-wifi \
+          /usr/libexec/mikrowrt/diag-net 2>/dev/null || true
+
 /etc/init.d/mikrowrt enable
 
 gen_token() {
@@ -21,6 +31,7 @@ case "$TOKEN" in
 		if [ "${#NEW}" -ge 16 ]; then
 			uci set mikrowrt.main.token="$NEW"
 			uci commit mikrowrt
+			chmod 600 /etc/config/mikrowrt
 			printf '%s\n' "$NEW" > /etc/mikrowrt-token
 			chmod 600 /etc/mikrowrt-token
 		else

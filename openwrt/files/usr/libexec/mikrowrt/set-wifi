@@ -1,0 +1,80 @@
+#!/bin/sh
+set -eu
+
+# set-wifi: Helper tervalidasi untuk mengatur WiFi 2.4 GHz (radio0, country ID)
+#
+# Penggunaan:
+#   set-wifi <ssid> <password> [channel]
+#
+# Validasi:
+#   - SSID: 1..32 karakter
+#   - Password WPA2-PSK: 8..63 karakter
+#   - Channel: auto atau 1..13 (default: auto), country: ID
+#   - Menerapkan lewat safe-apply (auto-rollback 90 detik)
+
+usage() {
+	echo "Penggunaan: $0 <ssid> <password> [channel]" >&2
+	echo "Contoh    : $0 MikroWrt-AP Rahasia12345 6" >&2
+	echo "            $0 MikroWrt-AP Rahasia12345 auto" >&2
+	exit 1
+}
+
+[ "$#" -ge 2 ] || usage
+
+SSID="$1"
+PASSWORD="$2"
+CHANNEL="${3:-auto}"
+
+SSID_LEN="${#SSID}"
+PASS_LEN="${#PASSWORD}"
+
+if [ "$SSID_LEN" -lt 1 ] || [ "$SSID_LEN" -gt 32 ]; then
+	echo "[ERROR] Panjang SSID harus 1-32 karakter (saat ini: $SSID_LEN)." >&2
+	exit 1
+fi
+
+if [ "$PASS_LEN" -lt 8 ] || [ "$PASS_LEN" -gt 63 ]; then
+	echo "[ERROR] Panjang password WPA2 harus 8-63 karakter (saat ini: $PASS_LEN)." >&2
+	exit 1
+fi
+
+case "$CHANNEL" in
+	auto) ;;
+	''|*[!0-9]*)
+		echo "[ERROR] Channel tidak valid: '$CHANNEL' (gunakan 'auto' atau angka 1-13)." >&2
+		exit 1
+		;;
+	*)
+		if [ "$CHANNEL" -lt 1 ] || [ "$CHANNEL" -gt 13 ]; then
+			echo "[ERROR] Channel 2.4 GHz untuk country ID harus antara 1 sampai 13 (diterima: $CHANNEL)." >&2
+			exit 1
+		fi
+		;;
+esac
+
+if ! uci -q get wireless.radio0 >/dev/null 2>&1; then
+	echo "[ERROR] Perangkat wireless.radio0 tidak ditemukan di /etc/config/wireless." >&2
+	exit 1
+fi
+
+# Snapshot config dulu sebelum mengubah UCI
+/usr/libexec/mikrowrt/safe-apply --backup-only
+
+uci set wireless.radio0.disabled='0'
+uci set wireless.radio0.country='ID'
+uci set wireless.radio0.channel="$CHANNEL"
+
+IFACE_SEC="default_radio0"
+if ! uci -q get "wireless.${IFACE_SEC}" >/dev/null 2>&1; then
+	IFACE_SEC="@wifi-iface[0]"
+fi
+
+uci set "wireless.${IFACE_SEC}.disabled=0"
+uci set "wireless.${IFACE_SEC}.ssid=${SSID}"
+uci set "wireless.${IFACE_SEC}.encryption=psk2"
+uci set "wireless.${IFACE_SEC}.key=${PASSWORD}"
+
+echo "[set-wifi] SSID='${SSID}' | Channel=${CHANNEL} | Country=ID | Enkripsi=WPA2-PSK"
+
+# Terapkan via safe-apply (commit + wifi reload + timer rollback 90s)
+exec /usr/libexec/mikrowrt/safe-apply wireless

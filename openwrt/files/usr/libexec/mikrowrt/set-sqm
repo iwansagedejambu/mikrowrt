@@ -1,0 +1,107 @@
+#!/bin/sh
+set -eu
+
+# set-sqm: Helper tervalidasi untuk mengatur SQM CAKE di MikroWrt (MT7628AN)
+#
+# Penggunaan:
+#   set-sqm <download_mbps> <upload_mbps> [pppoe|dhcp] [interface]
+#
+# Fitur:
+#   - Menghitung otomatis 88% bandwidth dalam kbit/s (anti-bufferbloat)
+#   - Mengatur overhead 44 (PPPoE) atau 18 (DHCP/Ethernet)
+#   - Menonaktifkan software & hardware flow offloading agar CAKE bekerja
+#   - Menerapkan lewat safe-apply (auto-rollback 90 detik)
+
+usage() {
+	echo "Penggunaan: $0 <download_mbps> <upload_mbps> [pppoe|dhcp] [interface]" >&2
+	echo "Contoh    : $0 30 10 pppoe" >&2
+	echo "            $0 20 20 dhcp eth0.2" >&2
+	exit 1
+}
+
+[ "$#" -ge 2 ] || usage
+
+DOWN_MBPS="$1"
+UP_MBPS="$2"
+WAN_TYPE="${3:-auto}"
+IFACE="${4:-}"
+
+is_pos_int() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+		*) [ "$1" -gt 0 ] ;;
+	esac
+}
+
+is_pos_int "$DOWN_MBPS" || { echo "[ERROR] download_mbps harus bilangan bulat positif (Mbps)." >&2; exit 1; }
+is_pos_int "$UP_MBPS"   || { echo "[ERROR] upload_mbps harus bilangan bulat positif (Mbps)." >&2; exit 1; }
+
+# Deteksi interface WAN default bila tidak diberikan
+if [ -z "$IFACE" ]; then
+	IFACE="$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+fi
+if [ -z "$IFACE" ]; then
+	PROTO="$(uci -q get network.wan.proto || true)"
+	if [ "$PROTO" = "pppoe" ]; then
+		IFACE="pppoe-wan"
+	else
+		IFACE="$(uci -q get network.wan.device || uci -q get network.wan.ifname || echo 'eth0.2')"
+	fi
+fi
+
+# Deteksi mode WAN (pppoe vs dhcp) bila auto
+if [ "$WAN_TYPE" = "auto" ]; then
+	PROTO="$(uci -q get network.wan.proto || true)"
+	case "$IFACE:$PROTO" in
+		pppoe-*|*:pppoe) WAN_TYPE="pppoe" ;;
+		*) WAN_TYPE="dhcp" ;;
+	esac
+fi
+
+case "$WAN_TYPE" in
+	pppoe) OVERHEAD=44 ;;
+	dhcp)  OVERHEAD=18 ;;
+	*)
+		echo "[ERROR] Tipe WAN tidak valid: '$WAN_TYPE' (gunakan 'pppoe' atau 'dhcp')." >&2
+		exit 1
+		;;
+esac
+
+# Hitung 88% bandwidth dalam kbit/s (1 Mbps = 1000 kbit/s -> * 880)
+DOWN_KBIT=$(( DOWN_MBPS * 880 ))
+UP_KBIT=$(( UP_MBPS * 880 ))
+TOTAL_MBPS=$(( DOWN_MBPS + UP_MBPS ))
+
+if [ "$TOTAL_MBPS" -gt 60 ]; then
+	echo "[WARN] Total bandwidth (${TOTAL_MBPS} Mbps) melebihi batas nyaman CPU MT7628AN (~40-60 Mbps untuk SQM CAKE)." >&2
+	echo "       Pantau beban CPU (top / diag-net); pertimbangkan menurunkan limit jika throughput mentok." >&2
+fi
+
+# Tentukan section SQM yang ada atau buat default 'eth1'
+SQM_SEC="$(uci -q show sqm 2>/dev/null | sed -n 's/^sqm\.\([^.=]*\)=queue$/\1/p' | head -n 1 || true)"
+SQM_SEC="${SQM_SEC:-eth1}"
+
+# Snapshot config dulu sebelum mengubah UCI
+/usr/libexec/mikrowrt/safe-apply --backup-only
+
+# Nonaktifkan flow offloading agar CAKE tidak ter-bypass
+uci set firewall.@defaults[0].flow_offloading='0'
+uci set firewall.@defaults[0].flow_offloading_hw='0'
+
+# Set konfigurasi SQM CAKE
+uci set "sqm.${SQM_SEC}=queue"
+uci set "sqm.${SQM_SEC}.enabled=1"
+uci set "sqm.${SQM_SEC}.interface=${IFACE}"
+uci set "sqm.${SQM_SEC}.download=${DOWN_KBIT}"
+uci set "sqm.${SQM_SEC}.upload=${UP_KBIT}"
+uci set "sqm.${SQM_SEC}.qdisc=cake"
+uci set "sqm.${SQM_SEC}.script=piece_of_cake.qos"
+uci set "sqm.${SQM_SEC}.linklayer=ethernet"
+uci set "sqm.${SQM_SEC}.overhead=${OVERHEAD}"
+uci set "sqm.${SQM_SEC}.debug_logging=0"
+uci set "sqm.${SQM_SEC}.verbosity=5"
+
+echo "[set-sqm] Interface=${IFACE} | Mode=${WAN_TYPE} (overhead=${OVERHEAD}) | Download=${DOWN_KBIT} kbit/s (88%) | Upload=${UP_KBIT} kbit/s (88%) | flow_offloading=0"
+
+# Terapkan via safe-apply (commit + reload firewall & sqm + timer rollback 90s)
+exec /usr/libexec/mikrowrt/safe-apply firewall sqm

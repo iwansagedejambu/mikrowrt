@@ -1,0 +1,70 @@
+#!/bin/sh
+set -u
+
+# diag-net: Ringkasan diagnostik MikroWrt yang ringkas & hemat token untuk admin / AI agent
+
+MODEL="$(cat /tmp/sysinfo/model 2>/dev/null || uname -m)"
+UP_SEC="$(awk -F. '{print $1}' /proc/uptime 2>/dev/null || echo 0)"
+LOAD="$(awk '{print $1" "$2" "$3}' /proc/loadavg 2>/dev/null || echo '0 0 0')"
+MEM_LINE="$(awk '/^MemTotal:/{t=$2} /^MemFree:/{f=$2} /^MemAvailable:/{a=$2} END{printf "total=%dKB avail=%dKB free=%dKB", t, a, f}' /proc/meminfo 2>/dev/null || echo 'n/a')"
+OVERLAY="$(df -h /overlay 2>/dev/null | awk 'NR==2{printf "used=%s/%s (%s)", $3, $2, $5}')"
+LEASES="$(grep -c '[^[:space:]]' /tmp/dhcp.leases 2>/dev/null || echo 0)"
+NOW_UTC="$(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null || echo 'unknown')"
+
+echo "=== MIKROWRT DIAG ==="
+echo "[SYS] model=${MODEL} | clock=${NOW_UTC}"
+echo "[SYS] uptime=${UP_SEC}s | load=${LOAD} | ram: ${MEM_LINE} | overlay: ${OVERLAY:-n/a} | dhcp_leases=${LEASES}"
+
+# WAN & default route
+DEF_ROUTE="$(ip route show default 2>/dev/null | head -n 2 | tr '\n' '; ')"
+WAN_DEV="$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+WAN_IP=""
+if [ -n "$WAN_DEV" ]; then
+	WAN_IP="$(ip -4 addr show dev "$WAN_DEV" 2>/dev/null | awk '/inet /{print $2}' | head -n 1)"
+fi
+echo "[WAN] route=${DEF_ROUTE:-none} dev=${WAN_DEV:-none} ip=${WAN_IP:-none}"
+
+# mwan3 status ringkas
+if command -v mwan3 >/dev/null 2>&1; then
+	MWAN_OUT="$(mwan3 interfaces 2>/dev/null | grep -E 'interface ' | tr '\n' '; ' || true)"
+	echo "[MWAN3] ${MWAN_OUT:-inactive}"
+else
+	echo "[MWAN3] not-installed"
+fi
+
+# SQM qdisc ringkas
+if [ -n "$WAN_DEV" ] && command -v tc >/dev/null 2>&1; then
+	SQM_OUT="$(tc -s qdisc show dev "$WAN_DEV" 2>/dev/null | grep -E 'qdisc cake|Sent |dropped ' | head -n 4 | tr '\n' ' ' || true)"
+	echo "[SQM] ${SQM_OUT:-inactive}"
+else
+	echo "[SQM] inactive"
+fi
+
+# Ping DNS cepat (2 paket, timeout 2s)
+ping_summary() {
+	TARGET="$1"
+	OUT="$(ping -c 2 -W 2 "$TARGET" 2>/dev/null || true)"
+	LOSS="$(printf '%s\n' "$OUT" | awk -F',' '/packet loss/{gsub(/^ +/,"",$3); print $3; exit}')"
+	RTT="$(printf '%s\n' "$OUT" | awk -F'=' '/round-trip|rtt/{gsub(/^ +/,"",$2); print $2; exit}')"
+	echo "${TARGET}: ${LOSS:-100% loss} ${RTT:-no-reply}"
+}
+echo "[PING] $(ping_summary 1.1.1.1) | $(ping_summary 8.8.8.8)"
+
+# Status rollback & mikrowrt-daemon
+RB_STATE="none"
+[ -f /tmp/mikrowrt-rollback/pending ] && RB_STATE="PENDING_CONFIRM"
+DAEMON_PID="$(pgrep -f '/usr/sbin/mikrowrt-daemon' 2>/dev/null | head -n 1 || true)"
+echo "[SVC] mikrowrt-daemon=${DAEMON_PID:+running(pid:$DAEMON_PID)}${DAEMON_PID:-stopped} | rollback=${RB_STATE}"
+
+# 10 error terakhir di logread
+echo "[LOG_ERR_LAST10]"
+if command -v logread >/dev/null 2>&1; then
+	ERRS="$(logread 2>/dev/null | grep -iE 'err|fail|crit|oom|panic|warn' | tail -n 10 || true)"
+	if [ -n "$ERRS" ]; then
+		printf '%s\n' "$ERRS"
+	else
+		echo "(tidak ada error)"
+	fi
+else
+	echo "(logread tidak tersedia)"
+fi

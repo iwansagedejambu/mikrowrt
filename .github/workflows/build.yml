@@ -1,4 +1,4 @@
-name: Build MikroWrt Firmware (Xiaomi 4C & 3C)
+name: Build MikroWrt Firmware (Xiaomi 4C & 3C + AI Agent)
 
 on:
   push:
@@ -18,12 +18,30 @@ on:
         required: false
         default: ''
 
+env:
+  CLAWDGET_REF: e2be7629362e6321a32f4fda49f1b9947e2775cb
+  DEFAULT_PACKAGES: "-luci -luci-base -uhttpd -odhcp6c -odhcpd-ipv6only ca-bundle sqm-scripts kmod-sched-cake mwan3 iptables-nft"
+
 jobs:
   build-firmware:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate POSIX shell syntax on overlay & build scripts
+        run: |
+          sh -n scripts/build.sh
+          sh -n scripts/build-clawdget.sh
+          sh -n scripts/setup-vps.sh
+          sh -n openwrt/files/etc/init.d/mikrowrt
+          sh -n openwrt/files/etc/uci-defaults/99-mikrowrt
+          sh -n openwrt/files/usr/bin/mikrowrt-ai
+          sh -n openwrt/files/usr/bin/mikrowrt-confirm
+          sh -n openwrt/files/usr/libexec/mikrowrt/safe-apply
+          sh -n openwrt/files/usr/libexec/mikrowrt/set-sqm
+          sh -n openwrt/files/usr/libexec/mikrowrt/set-wifi
+          sh -n openwrt/files/usr/libexec/mikrowrt/diag-net
 
       - name: Install build dependencies
         run: |
@@ -85,6 +103,33 @@ jobs:
 
           "$TC_DIR/bin/mipsel-openwrt-linux-musl-gcc" --version | head -n 1
 
+      - name: Cache static clawdget binary (MIPS32r2 soft-float)
+        id: cache-clawdget
+        uses: actions/cache@v4
+        with:
+          path: openwrt/files/usr/bin/clawdget
+          key: clawdget-mipsel-sf-${{ env.CLAWDGET_REF }}-${{ steps.owrt.outputs.sdk_file }}-v1
+
+      - name: Build static slim clawdget (MIPS32r2 soft-float)
+        if: steps.cache-clawdget.outputs.cache-hit != 'true'
+        run: |
+          CROSS="mipsel-openwrt-linux-musl-" \
+          CLAWDGET_REF="$CLAWDGET_REF" \
+          OUT_BIN="$GITHUB_WORKSPACE/openwrt/files/usr/bin/clawdget" \
+            sh scripts/build-clawdget.sh
+
+      - name: Verify clawdget binary ELF soft-float
+        run: |
+          BIN="$GITHUB_WORKSPACE/openwrt/files/usr/bin/clawdget"
+          chmod 755 "$BIN"
+          ls -lh "$BIN"
+          file "$BIN"
+          readelf -A "$BIN"
+          file "$BIN" | grep -qi 'mips'
+          file "$BIN" | grep -qi 'statically linked'
+          readelf -A "$BIN" | grep -qi 'Soft float'
+          readelf -A "$BIN" | grep -qi 'MIPS32r2'
+
       - name: Install Rust nightly + rust-src
         run: |
           rustup toolchain install nightly --component rust-src --profile minimal
@@ -118,9 +163,12 @@ jobs:
           IB_DIR="$HOME/openwrt-ib/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt76x8.Linux-x86_64"
           export IMAGEBUILDER="$IB_DIR"
           export MIPSEL_LINKER="mipsel-openwrt-linux-musl-gcc"
+          export REQUIRE_CLAWDGET=1
           export PROFILES="${TARGET_PROFILES:-xiaomi_mi-router-4c xiaomi_miwifi-3c}"
           if [ -n "$CUSTOM_PACKAGES" ]; then
             export PACKAGES="$CUSTOM_PACKAGES"
+          else
+            export PACKAGES="$DEFAULT_PACKAGES"
           fi
           sh scripts/build.sh
 
@@ -143,15 +191,17 @@ jobs:
 
           (cd "$OUT_DIR" && sha256sum *.bin > SHA256SUMS.txt)
 
-          BIN_PATH="daemon-rust/target/mipsel-unknown-linux-musl/release/mikrowrt-daemon"
+          DAEMON_PATH="daemon-rust/target/mipsel-unknown-linux-musl/release/mikrowrt-daemon"
+          CLAW_PATH="openwrt/files/usr/bin/clawdget"
           {
-            echo "OpenWrt Version : $OPENWRT_VER"
-            echo "Target Profiles : $PROFILES (ramips/mt76x8)"
-            echo "Daemon Binary   : $(stat -c%s "$BIN_PATH") bytes"
-            echo "Daemon File Info: $(file "$BIN_PATH")"
-            echo ""
-            echo "MIPS ELF Attributes:"
-            readelf -A "$BIN_PATH" | head -n 20 || true
+            echo "OpenWrt Version   : $OPENWRT_VER"
+            echo "Target Profiles   : $PROFILES (ramips/mt76x8)"
+            echo "mikrowrt-daemon   : $(stat -c%s "$DAEMON_PATH") bytes"
+            echo "  File            : $(file "$DAEMON_PATH")"
+            echo "  FP ABI          : $(readelf -A "$DAEMON_PATH" | grep 'Tag_GNU_MIPS_ABI_FP' | xargs)"
+            echo "clawdget (AI)     : $(stat -c%s "$CLAW_PATH") bytes (ref: ${CLAWDGET_REF})"
+            echo "  File            : $(file "$CLAW_PATH")"
+            echo "  FP ABI          : $(readelf -A "$CLAW_PATH" | grep 'Tag_GNU_MIPS_ABI_FP' | xargs)"
             echo ""
             echo "Firmware Files:"
             ls -lh "$OUT_DIR"/*.bin
@@ -161,7 +211,7 @@ jobs:
           } | tee "$OUT_DIR/BUILD_INFO.txt"
 
           {
-            echo "### MikroWrt Firmware Build Summary"
+            echo "### MikroWrt Firmware Build Summary (4C & 3C + AI Agent)"
             echo '```'
             cat "$OUT_DIR/BUILD_INFO.txt"
             echo '```'

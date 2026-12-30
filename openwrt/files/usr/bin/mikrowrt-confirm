@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+
+# mikrowrt-confirm: Batalkan dead-man's switch auto-rollback setelah perubahan UCI dikonfirmasi aman
+
+RB_DIR="/tmp/mikrowrt-rollback"
+PENDING="$RB_DIR/pending"
+PID_FILE="$RB_DIR/timer.pid"
+
+if [ ! -f "$PENDING" ]; then
+	echo "[INFO] Tidak ada auto-rollback aktif saat ini."
+	exit 0
+fi
+
+rm -f "$PENDING"
+
+if [ -f "$PID_FILE" ]; then
+	PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+	if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+		kill "$PID" 2>/dev/null || true
+	fi
+fi
+
+rm -rf "$RB_DIR"
+logger -t mikrowrt-rollback "Perubahan dikonfirmasi pengguna via mikrowrt-confirm; auto-rollback dibatalkan."
+echo "[OK] Perubahan dikonfirmasi. Timer auto-rollback dibatalkan dan backup sementara dibersihkan."

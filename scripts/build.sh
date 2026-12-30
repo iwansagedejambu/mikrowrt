@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IB="${IMAGEBUILDER:?set IMAGEBUILDER ke folder openwrt-imagebuilder-24.10.x-ramips-mt76x8}"
 TARGET="mipsel-unknown-linux-musl"
 BIN="$ROOT/daemon-rust/target/$TARGET/release/mikrowrt-daemon"
+CLAWDGET_BIN="$ROOT/openwrt/files/usr/bin/clawdget"
 MAX_BIN=716800
 
 # Profil perangkat OpenWrt ramips/mt76x8 yang didukung:
@@ -16,9 +17,9 @@ if [ -n "${PROFILE:-}" ] && [ -z "${PROFILES:-}" ]; then
 fi
 PROFILES="${PROFILES:-xiaomi_mi-router-4c xiaomi_miwifi-3c}"
 
-# Paket Tahap 1: tanpa LuCI/uhttpd/IPv6/USB; mwan3 + iptables-nft (wajib di fw4 OpenWrt 24.10)
+# Paket Tahap 1 + AI TLS: tanpa LuCI/uhttpd/IPv6/USB; ca-bundle (TLS LLM API), SQM CAKE, mwan3 + iptables-nft
 # Tambahkan "-ppp -ppp-mod-pppoe" ke PACKAGES jika WAN 100% DHCP (bukan PPPoE).
-PACKAGES="${PACKAGES:--luci -luci-base -uhttpd -odhcp6c -odhcpd-ipv6only sqm-scripts kmod-sched-cake mwan3 iptables-nft}"
+PACKAGES="${PACKAGES:--luci -luci-base -uhttpd -odhcp6c -odhcpd-ipv6only ca-bundle sqm-scripts kmod-sched-cake mwan3 iptables-nft}"
 
 cd "$ROOT/daemon-rust"
 
@@ -30,7 +31,7 @@ if command -v cross >/dev/null 2>&1; then
 	RUSTFLAGS="-C target-cpu=mips32r2 -C target-feature=+crt-static" \
 		cross +nightly build --release --target "$TARGET" -Z build-std=std,panic_abort
 else
-	# Auto-detect linker cross-compile (musl.cc vs OpenWrt SDK)
+	# Auto-detect linker cross-compile (OpenWrt SDK soft-float vs musl.cc)
 	if [ -n "${MIPSEL_LINKER:-}" ]; then
 		LINKER="$MIPSEL_LINKER"
 	elif command -v mipsel-openwrt-linux-musl-gcc >/dev/null 2>&1; then
@@ -49,16 +50,49 @@ else
 		cargo +nightly build --release --target "$TARGET" -Z build-std=std,panic_abort
 fi
 
+verify_mips_softfloat() {
+	TARGET_BIN="$1"
+	LABEL="$2"
+	file "$TARGET_BIN" | grep -qi 'mips' || { echo "[FAIL] $LABEL bukan arsitektur mipsel"; exit 1; }
+	file "$TARGET_BIN" | grep -qi 'statically linked' || { echo "[FAIL] $LABEL bukan statically linked"; exit 1; }
+	if command -v readelf >/dev/null 2>&1; then
+		readelf -A "$TARGET_BIN" | grep -qi 'Soft float' || { echo "[FAIL] $LABEL bukan Soft float!"; exit 1; }
+		readelf -A "$TARGET_BIN" | grep -qi 'MIPS32r2' || { echo "[FAIL] $LABEL bukan MIPS32r2!"; exit 1; }
+	fi
+}
+
 SIZE="$(stat -c%s "$BIN")"
-echo "[check] Ukuran binary: $SIZE byte (batas: $MAX_BIN byte)"
-[ "$SIZE" -le "$MAX_BIN" ] || { echo "[FAIL] binary melebihi 700 KB"; exit 1; }
-file "$BIN" | grep -qi 'mips' || { echo "[FAIL] binary bukan arsitektur mipsel"; exit 1; }
+echo "[check] Ukuran mikrowrt-daemon: $SIZE byte (batas: $MAX_BIN byte)"
+[ "$SIZE" -le "$MAX_BIN" ] || { echo "[FAIL] mikrowrt-daemon melebihi 700 KB"; exit 1; }
+verify_mips_softfloat "$BIN" "mikrowrt-daemon"
+
+if [ -f "$CLAWDGET_BIN" ]; then
+	CSIZE="$(stat -c%s "$CLAWDGET_BIN")"
+	echo "[check] Ukuran clawdget: $CSIZE byte"
+	verify_mips_softfloat "$CLAWDGET_BIN" "clawdget"
+elif [ "${REQUIRE_CLAWDGET:-0}" = "1" ]; then
+	echo "[FAIL] clawdget binary wajib ada di $CLAWDGET_BIN (REQUIRE_CLAWDGET=1)"
+	exit 1
+else
+	echo "[WARN] $CLAWDGET_BIN belum ada; jalankan scripts/build-clawdget.sh untuk menyertakan fitur AI."
+fi
 
 mkdir -p "$ROOT/openwrt/files/usr/sbin"
 cp "$BIN" "$ROOT/openwrt/files/usr/sbin/mikrowrt-daemon"
+
+# Set izin file overlay yang aman & executable
+chmod 600 "$ROOT/openwrt/files/etc/config/mikrowrt"
+chmod 644 "$ROOT/openwrt/files/etc/mikrowrt/ai-system-prompt.txt"
 chmod 755 "$ROOT/openwrt/files/usr/sbin/mikrowrt-daemon" \
           "$ROOT/openwrt/files/etc/init.d/mikrowrt" \
-          "$ROOT/openwrt/files/etc/uci-defaults/99-mikrowrt"
+          "$ROOT/openwrt/files/etc/uci-defaults/99-mikrowrt" \
+          "$ROOT/openwrt/files/usr/bin/mikrowrt-ai" \
+          "$ROOT/openwrt/files/usr/bin/mikrowrt-confirm" \
+          "$ROOT/openwrt/files/usr/libexec/mikrowrt/safe-apply" \
+          "$ROOT/openwrt/files/usr/libexec/mikrowrt/set-sqm" \
+          "$ROOT/openwrt/files/usr/libexec/mikrowrt/set-wifi" \
+          "$ROOT/openwrt/files/usr/libexec/mikrowrt/diag-net"
+[ -f "$CLAWDGET_BIN" ] && chmod 755 "$CLAWDGET_BIN"
 
 cd "$IB"
 for P in $PROFILES; do

@@ -26,10 +26,12 @@
 ### 1. Firmware OpenWrt Ramping (Tahap 1)
 Image dibangun dengan OpenWrt Image Builder memakai profil paket khusus agar RAM 64 MB tetap lega:
 - **Ditambahkan:**
+  - `ca-bundle` — bundel sertifikat CA TLS untuk koneksi HTTPS aman ke API LLM (DeepSeek, OpenRouter, OpenAI, Gemini, dll.).
   - `sqm-scripts` + `kmod-sched-cake` — antrian pintar (AQM CAKE) untuk anti-*bufferbloat* dan kestabilan latensi.
   - `mwan3` + `iptables-nft` — *multi-WAN load balancing* & *failover* yang kompatibel dengan `firewall4` (`nftables`) di OpenWrt 24.10.
   - `ppp` + `ppp-mod-pppoe` — dukungan penuh WAN **DHCP** maupun **PPPoE** (opsional bisa dibuang jika 100% DHCP).
   - `mikrowrt-daemon` — daemon HTTP API ringan bawaan di `/usr/sbin/mikrowrt-daemon`.
+  - `clawdget` + `mikrowrt-ai` + helper & auto-rollback — asisten konfigurasi router berbasis AI dalam C99 statis (~600 KB, < 1 MB RAM, tanpa Python/Node.js).
 - **Dihapus untuk hemat RAM & Flash:**
   - `-luci`, `-luci-base`, `-uhttpd` (tanpa Web UI LuCI bawaan; manajemen lewat SSH/UCI dan API daemon).
   - `-odhcp6c`, `-odhcpd-ipv6only` (tanpa layanan IPv6 DHCPv6).
@@ -45,6 +47,11 @@ Image dibangun dengan OpenWrt Image Builder memakai profil paket khusus agar RAM
   - Pada boot pertama (*first boot*), skrip `/etc/uci-defaults/99-mikrowrt` otomatis membuat token acak 48 karakter hex (dari `/dev/urandom` atau kernel UUID CSPRNG), menyimpannya ke UCI dan `/etc/mikrowrt-token` (izin `chmod 600`).
   - Validasi `Authorization: Bearer <token>` memakai perbandingan *constant-time* untuk mencegah *timing attack*.
 
+### 3. AI-Assisted Router Configuration (`clawdget` + `mikrowrt-ai`)
+- Menggunakan **`clawdget`** (pure C99, dikompilasi statis `MIPS32r2 soft-float` dengan `mbedtls` + `libcurl` HTTP/HTTPS-only di CI) tanpa Python, Node.js, maupun LuCI.
+- Wrapper `/usr/bin/mikrowrt-ai` memaksa mode konfirmasi `y/n` (memblokir `-y` / `--auto`), memeriksa sinkronisasi jam sistem (RTC/NTP) sebelum TLS, memuat system prompt khusus MikroWrt (`/etc/mikrowrt/ai-system-prompt.txt`), dan menyimpan sesi sementara di `/tmp/mikrowrt-ai` agar tidak membebani Flash 16 MB.
+- Dilengkapi mekanisme **Dead-Man's Switch Auto-Rollback 90 detik** (`safe-apply` + `mikrowrt-confirm`) serta helper tervalidasi (`set-sqm`, `set-wifi`, `diag-net`).
+
 ---
 
 ## Struktur Proyek
@@ -53,24 +60,36 @@ Image dibangun dengan OpenWrt Image Builder memakai profil paket khusus agar RAM
 mikrowrt/
 ├── .github/
 │   └── workflows/
-│       └── build.yml               # Cloud build otomatis via GitHub Actions (0% beban PC)
+│       └── build.yml                       # Cloud build otomatis (SDK soft-float, clawdget, daemon, 4C & 3C)
 ├── daemon-rust/
-│   ├── .cargo/config.toml          # Konfigurasi linker target mipsel-unknown-linux-musl
-│   ├── Cargo.toml                  # Manifest crate Rust (profil size-optimized)
-│   └── src/main.rs                 # Kode sumber HTTP server & pembaca /proc/meminfo + /proc/net/dev
+│   ├── .cargo/config.toml                  # Konfigurasi linker target mipsel-unknown-linux-musl
+│   ├── Cargo.toml                          # Manifest crate Rust (profil size-optimized)
+│   └── src/main.rs                         # HTTP API (/health, /metrics, /status/summary)
 ├── openwrt/
-│   └── files/                      # Overlay rootfs yang disuntikkan ke dalam firmware .bin
-│       └── etc/
-│           ├── config/mikrowrt     # Konfigurasi UCI bawaan (enabled, bind, token)
-│           ├── init.d/mikrowrt     # Service script procd (limits, respawn, reload triggers)
-│           └── uci-defaults/
-│               └── 99-mikrowrt     # Generator token acak saat first-boot & enable service
+│   └── files/                              # Overlay rootfs yang disuntikkan ke dalam firmware .bin
+│       ├── etc/
+│       │   ├── config/mikrowrt             # Konfigurasi UCI (daemon + AI API base/key/model, chmod 600)
+│       │   ├── init.d/mikrowrt             # Service script procd (limits 16 MB, respawn, reload triggers)
+│       │   ├── mikrowrt/
+│       │   │   └── ai-system-prompt.txt    # System prompt admin MikroWrt dengan pagar keamanan
+│       │   └── uci-defaults/
+│       │       └── 99-mikrowrt             # Generator token acak first-boot & penegakan izin chmod 600
+│       └── usr/
+│           ├── bin/
+│           │   ├── mikrowrt-ai             # Wrapper aman clawdget (cek NTP/RTC, wajib y/n, blokir -y)
+│           │   └── mikrowrt-confirm        # Konfirmasi perubahan & batalkan timer auto-rollback
+│           └── libexec/mikrowrt/
+│               ├── safe-apply              # Dead-man's switch backup & auto-rollback 90 detik
+│               ├── set-sqm                 # Helper tervalidasi SQM CAKE (88% kbit/s, overhead, matikan offload)
+│               ├── set-wifi                # Helper tervalidasi WiFi 2.4 GHz (WPA2 >= 8 char, country ID)
+│               └── diag-net                # Ringkasan diagnostik sistem/jaringan hemat token
 ├── scripts/
-│   ├── build.sh                    # Skrip build daemon Rust + validasi ELF + OpenWrt Image Builder
-│   └── setup-vps.sh                # Skrip setup otomatis untuk VPS Linux x86_64
-├── dist/                           # Folder lokal hasil unduhan firmware .bin (di-ignore Git)
-├── RECOVERY.md                     # Panduan backup partisi & recovery (Failsafe, TFTP, Breed, UART)
-└── README.md                       # Dokumentasi proyek ini
+│   ├── build-clawdget.sh                   # Build static slim clawdget (MIPS32r2 soft-float) via OpenWrt SDK
+│   ├── build.sh                            # Build daemon Rust + verifikasi ELF + OpenWrt Image Builder
+│   └── setup-vps.sh                        # Skrip setup otomatis untuk VPS Linux x86_64
+├── dist/                                   # Folder lokal hasil unduhan firmware .bin (di-ignore Git)
+├── RECOVERY.md                             # Panduan backup partisi & recovery (Failsafe, TFTP, Breed, UART)
+└── README.md                               # Dokumentasi proyek ini
 ```
 
 ---
@@ -419,6 +438,99 @@ mwan3 interfaces
 
 ---
 
+## AI-Assisted Router Configuration (`mikrowrt-ai`)
+
+MikroWrt menyertakan asisten AI ringan (`clawdget`) yang dibungkus wrapper aman **`mikrowrt-ai`** sehingga kamu bisa mendiagnosis dan mengatur router lewat bahasa natural langsung dari SSH — tanpa Python, Node.js, maupun LuCI.
+
+### 1. Setup API Key LLM di UCI (`/etc/config/mikrowrt`)
+Mendukung semua API OpenAI-compatible (DeepSeek, OpenRouter, OpenAI, Gemini OpenAI-compatible endpoint, dll.):
+
+**Contoh DeepSeek:**
+```sh
+uci set mikrowrt.main.ai_api_base='https://api.deepseek.com/v1'
+uci set mikrowrt.main.ai_api_key='sk-ISI_API_KEY_KAMU'
+uci set mikrowrt.main.ai_model='deepseek-chat'
+uci commit mikrowrt
+chmod 600 /etc/config/mikrowrt
+```
+
+**Contoh OpenRouter:**
+```sh
+uci set mikrowrt.main.ai_api_base='https://openrouter.ai/api/v1'
+uci set mikrowrt.main.ai_api_key='sk-or-v1-ISI_API_KEY_KAMU'
+uci set mikrowrt.main.ai_model='google/gemini-2.5-flash'
+uci commit mikrowrt
+chmod 600 /etc/config/mikrowrt
+```
+
+**Contoh Google Gemini (OpenAI-compatible endpoint):**
+```sh
+uci set mikrowrt.main.ai_api_base='https://generativelanguage.googleapis.com/v1beta/openai'
+uci set mikrowrt.main.ai_api_key='AIzaSy-ISI_API_KEY_KAMU'
+uci set mikrowrt.main.ai_model='gemini-2.5-flash'
+uci commit mikrowrt
+chmod 600 /etc/config/mikrowrt
+```
+
+> **Keamanan:** File `/etc/config/mikrowrt` diproteksi `chmod 600` (hanya `root`). Pastikan tidak membagikan output `uci show mikrowrt` yang berisi `ai_api_key` atau `token`.
+
+### 2. Contoh Penggunaan `mikrowrt-ai`
+Sebelum terhubung ke API, `mikrowrt-ai` otomatis:
+1. Memastikan flag `-y` / `--auto` **diblokir** (konfirmasi `y/n` selalu wajib untuk setiap perintah shell).
+2. Memeriksa sinkronisasi jam sistem (RTC/NTP — otomatis menjalankan `ntpd` jika tahun < 2025 agar verifikasi TLS/HTTPS tidak gagal).
+3. Menyuntikkan system prompt admin MikroWrt (`/etc/mikrowrt/ai-system-prompt.txt`).
+
+```sh
+# Uji konektivitas & validitas API key + TLS
+mikrowrt-ai doctor
+
+# Mode one-shot (cek kesehatan jaringan menggunakan diag-net)
+mikrowrt-ai "Cek kondisi RAM, WAN, SQM, dan log error terakhir di router ini"
+
+# Minta AI mengatur SQM CAKE untuk internet 30/10 Mbps PPPoE
+mikrowrt-ai "Atur SQM CAKE untuk paket internet 30 Mbps download dan 10 Mbps upload via PPPoE"
+
+# Minta AI mengganti SSID & password WiFi 2.4 GHz
+mikrowrt-ai "Ganti WiFi 2.4GHz jadi SSID RumahCepat channel 6 dengan password yang aman"
+
+# Mode interaktif (REPL)
+mikrowrt-ai
+```
+
+### 3. Mekanisme Auto-Rollback (Dead-Man's Switch 90 Detik)
+Setiap perubahan UCI kritis (`network`, `wireless`, `firewall`, `sqm`) diterapkan melalui `/usr/libexec/mikrowrt/safe-apply`:
+1. Seluruh `/etc/config/` di-backup ke `/tmp/mikrowrt-rollback/config/` sebelum `uci commit`.
+2. Perubahan di-commit dan layanan terkait di-reload.
+3. Timer latar belakang **90 detik** (tahan `SIGHUP` bila SSH putus) berjalan otomatis.
+4. **Jika koneksi kamu masih normal**, jalankan perintah konfirmasi sebelum 90 detik habis:
+   ```sh
+   mikrowrt-confirm
+   ```
+5. **Jika koneksi terputus / salah konfigurasi** dan `mikrowrt-confirm` tidak dijalankan dalam 90 detik, router **otomatis mengembalikan `/etc/config/` dari backup** dan me-reload `network`, `wireless`, `firewall`, serta `sqm`.
+
+```sh
+# Cek sisa waktu timer rollback aktif
+/usr/libexec/mikrowrt/safe-apply --status
+
+# Contoh pemakaian manual setelah uci set (sebelum uci commit)
+uci set firewall.@defaults[0].synflood_protect='1'
+/usr/libexec/mikrowrt/safe-apply firewall
+# ...uji koneksi, lalu:
+mikrowrt-confirm
+```
+
+### 4. Helper Script Tervalidasi (`/usr/libexec/mikrowrt/`)
+Selain dipanggil oleh AI, helper script ini bisa langsung dijalankan lewat SSH:
+
+| Script | Kegunaan | Contoh Pemakaian |
+|---|---|---|
+| `diag-net` | Ringkasan diagnostik hemat token (RAM, uptime, WAN/mwan3, SQM, ping DNS, 10 error log terakhir) | `/usr/libexec/mikrowrt/diag-net` |
+| `set-sqm` | Atur SQM CAKE otomatis (88% kbit/s, overhead 44 PPPoE / 18 DHCP, nonaktifkan flow offloading + `safe-apply`) | `/usr/libexec/mikrowrt/set-sqm 30 10 pppoe` |
+| `set-wifi` | Atur WiFi 2.4 GHz (validasi WPA2 ≥ 8 karakter, country `ID`, channel `auto`/1–13 + `safe-apply`) | `/usr/libexec/mikrowrt/set-wifi "RumahCepat" "Rahasia12345" 6` |
+| `safe-apply` | Backup `/etc/config/`, commit & reload subsistem kritis dengan auto-rollback 90 detik | `/usr/libexec/mikrowrt/safe-apply network firewall` |
+
+---
+
 ## Referensi HTTP API (`mikrowrt-daemon`)
 
 Daemon mendengarkan secara default di `http://192.168.1.1:8080` (hanya antarmuka LAN).
@@ -455,12 +567,31 @@ curl -s -H "Authorization: Bearer $TOKEN" http://192.168.1.1:8080/metrics
 }
 ```
 
+### 3. `GET /status/summary`
+Mengambil ringkasan ringan status sistem (uptime, load average dari `/proc/loadavg`, RAM, dan jumlah DHCP lease aktif dari `/tmp/dhcp.leases`). **Wajib** menyertakan header `Authorization: Bearer <TOKEN>`.
+
+```sh
+TOKEN="$(cat /etc/mikrowrt-token)"
+curl -s -H "Authorization: Bearer $TOKEN" http://192.168.1.1:8080/status/summary
+```
+**Response `200 OK`:**
+```json
+{
+  "uptime_sec": 3842,
+  "loadavg": [0.12, 0.08, 0.05],
+  "mem_total_kb": 58432,
+  "mem_free_kb": 24108,
+  "mem_available_kb": 36240,
+  "dhcp_leases": 4
+}
+```
+
 ### Daftar Status HTTP
 
 | Status | Kondisi | Body |
 |---|---|---|
 | `200 OK` | Permintaan valid | JSON hasil |
-| `401 Unauthorized` | Token tidak ada / salah pada `GET /metrics` | `{"error":"unauthorized"}` |
+| `401 Unauthorized` | Token tidak ada / salah pada `GET /metrics` atau `GET /status/summary` | `{"error":"unauthorized"}` |
 | `404 Not Found` | Method atau path tidak dikenali | `{"error":"not found"}` |
 
 ---

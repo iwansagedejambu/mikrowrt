@@ -1,0 +1,146 @@
+#!/bin/sh
+set -eu
+
+# mikrowrt-ai: Wrapper aman untuk clawdget di MikroWrt (OpenWrt 24.10)
+# - Memblokir mode otomatis (-y / --auto) agar konfirmasi y/n selalu wajib
+# - Memeriksa sinkronisasi jam sistem (RTC/NTP) sebelum koneksi TLS/HTTPS
+# - Membaca config AI dari UCI (/etc/config/mikrowrt, chmod 600)
+# - Menjalankan clawdget dengan workspace di /tmp (zero flash wear) + system prompt khusus MikroWrt
+
+CLAWDGET_BIN="/usr/bin/clawdget"
+PROMPT_SRC="/etc/mikrowrt/ai-system-prompt.txt"
+CA_BUNDLE="/etc/ssl/certs/ca-certificates.crt"
+RUNTIME_DIR="/tmp/mikrowrt-ai"
+CONFIG_FILE="$RUNTIME_DIR/config.json"
+MIN_VALID_YEAR=2025
+
+if [ ! -x "$CLAWDGET_BIN" ]; then
+	echo "[ERROR] Binary clawdget tidak ditemukan di $CLAWDGET_BIN" >&2
+	exit 1
+fi
+
+# 1. Blokir flag -y / --auto agar konfirmasi y/n wajib selalu aktif
+for arg in "$@"; do
+	case "$arg" in
+		-y|--auto)
+			echo "[BLOCKED] Mode otomatis ('$arg') dinonaktifkan di mikrowrt-ai demi keamanan router." >&2
+			echo "          Jalankan tanpa -y agar setiap perintah shell meminta konfirmasi y/n." >&2
+			exit 1
+			;;
+		--*) ;;
+		-*y*)
+			echo "[BLOCKED] Mode otomatis ('$arg') dinonaktifkan di mikrowrt-ai demi keamanan router." >&2
+			echo "          Jalankan tanpa -y agar setiap perintah shell meminta konfirmasi y/n." >&2
+			exit 1
+			;;
+	esac
+done
+
+# 2. Pastikan izin file config aman (berisi API key & daemon token)
+if [ -f /etc/config/mikrowrt ]; then
+	chmod 600 /etc/config/mikrowrt
+fi
+
+# 3. Cek sinkronisasi jam sistem (router MT7628 tidak punya baterai RTC; jam salah -> TLS gagal)
+check_clock() {
+	YEAR="$(date -u +%Y 2>/dev/null || echo 1970)"
+	if [ "$YEAR" -lt "$MIN_VALID_YEAR" ]; then
+		echo "[WARN] Jam sistem belum tersinkronisasi (terdeteksi tahun: $YEAR)." >&2
+		echo "       Mencoba sinkronisasi NTP singkat..." >&2
+		if command -v ntpd >/dev/null 2>&1; then
+			ntpd -n -q -p 0.openwrt.pool.ntp.org -p pool.ntp.org >/dev/null 2>&1 || true
+		fi
+		YEAR="$(date -u +%Y 2>/dev/null || echo 1970)"
+		if [ "$YEAR" -lt "$MIN_VALID_YEAR" ]; then
+			echo "[ERROR] Jam sistem masih belum valid (tahun: $YEAR). Koneksi HTTPS/TLS ke API LLM akan gagal." >&2
+			echo "        Pastikan WAN terhubung lalu jalankan: ntpd -n -q -p pool.ntp.org" >&2
+			exit 1
+		fi
+		echo "[OK] Jam sistem tersinkronisasi: $(date -u '+%Y-%m-%d %H:%M:%S UTC')" >&2
+	fi
+}
+
+# Lewati cek jam & API hanya untuk -h/--help/ls/rm
+SKIP_NET_CHECK=0
+if [ "$#" -gt 0 ]; then
+	case "$1" in
+		-h|--help|ls|rm) SKIP_NET_CHECK=1 ;;
+	esac
+fi
+
+if [ "$SKIP_NET_CHECK" -eq 0 ]; then
+	check_clock
+	if [ ! -r "$CA_BUNDLE" ]; then
+		echo "[ERROR] CA bundle TLS tidak ditemukan di $CA_BUNDLE (pastikan paket ca-bundle terpasang)." >&2
+		exit 1
+	fi
+fi
+
+# 4. Baca konfigurasi AI dari UCI (/etc/config/mikrowrt)
+AI_API_BASE="$(uci -q get mikrowrt.main.ai_api_base || true)"
+AI_API_KEY="$(uci -q get mikrowrt.main.ai_api_key || true)"
+AI_MODEL="$(uci -q get mikrowrt.main.ai_model || true)"
+
+AI_API_BASE="${AI_API_BASE:-https://api.deepseek.com/v1}"
+AI_MODEL="${AI_MODEL:-deepseek-chat}"
+
+if [ "$SKIP_NET_CHECK" -eq 0 ] && [ -z "$AI_API_KEY" ]; then
+	cat >&2 <<'EOF'
+[ERROR] API key AI belum dikonfigurasi di UCI (/etc/config/mikrowrt).
+Jalankan perintah berikut untuk mengatur API LLM (OpenAI-compatible):
+
+  uci set mikrowrt.main.ai_api_base='https://api.deepseek.com/v1'
+  uci set mikrowrt.main.ai_api_key='sk-ISI_API_KEY_KAMU'
+  uci set mikrowrt.main.ai_model='deepseek-chat'
+  uci commit mikrowrt
+  chmod 600 /etc/config/mikrowrt
+
+(Mendukung DeepSeek, OpenRouter, OpenAI, Gemini OpenAI-compatible endpoint, dll.)
+EOF
+	exit 1
+fi
+
+# 5. Siapkan direktori runtime di /tmp (RAM tmpfs, aman untuk 16 MB SPI Flash)
+umask 077
+mkdir -p "$RUNTIME_DIR/workspace"
+chmod 700 "$RUNTIME_DIR" "$RUNTIME_DIR/workspace"
+
+if [ -r "$PROMPT_SRC" ]; then
+	ln -sf "$PROMPT_SRC" "$RUNTIME_DIR/workspace/AGENTS.md"
+fi
+
+# 6. Bangun config.json valid dengan jshn (libubox) — paksa exec_confirm: true
+if [ -r /usr/share/libubox/jshn.sh ]; then
+	# shellcheck source=/dev/null
+	. /usr/share/libubox/jshn.sh
+	json_init
+	json_add_array model_list
+		json_add_object ""
+			json_add_string api_base "$AI_API_BASE"
+			json_add_string api_key "$AI_API_KEY"
+			json_add_string model "$AI_MODEL"
+			json_add_double temperature 0.2
+			json_add_int max_tokens 2048
+		json_close_object
+	json_close_array
+	json_add_string ca_info "$CA_BUNDLE"
+	json_add_object agents
+		json_add_object defaults
+			json_add_int max_tool_iterations 15
+		json_close_object
+	json_close_object
+	json_add_object tools
+		json_add_boolean exec_confirm 1
+		json_add_boolean show_tool_calls 1
+	json_close_object
+	json_dump > "$CONFIG_FILE"
+else
+	echo "[ERROR] /usr/share/libubox/jshn.sh tidak tersedia." >&2
+	exit 1
+fi
+chmod 600 "$CONFIG_FILE"
+
+# 7. Jalankan clawdget dalam mode aman (konfirmasi y/n aktif)
+export CLAWDGET_HOME="$RUNTIME_DIR"
+export CLAWDGET_CONFIG="$CONFIG_FILE"
+exec "$CLAWDGET_BIN" "$@"
