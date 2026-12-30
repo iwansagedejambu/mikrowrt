@@ -1,4 +1,4 @@
-name: Build MikroWrt Firmware (Xiaomi Mi Router 4C)
+name: Build MikroWrt Firmware (Xiaomi 4C & 3C)
 
 on:
   push:
@@ -9,6 +9,10 @@ on:
         description: 'Versi OpenWrt 24.10.x (kosongkan untuk otomatis terbaru)'
         required: false
         default: ''
+      profiles:
+        description: 'Profil OpenWrt (default: xiaomi_mi-router-4c xiaomi_miwifi-3c)'
+        required: false
+        default: 'xiaomi_mi-router-4c xiaomi_miwifi-3c'
       packages:
         description: 'Override PACKAGES (kosongkan untuk default build.sh)'
         required: false
@@ -105,14 +109,16 @@ jobs:
           tar --zstd -xf "$HOME/openwrt-ib/${IB_NAME}.tar.zst" -C "$HOME/openwrt-ib"
           rm -f "$HOME/openwrt-ib/${IB_NAME}.tar.zst"
 
-      - name: Build mikrowrt-daemon and OpenWrt firmware image
+      - name: Build mikrowrt-daemon and OpenWrt firmware images
         env:
           OPENWRT_VER: ${{ steps.owrt.outputs.version }}
+          TARGET_PROFILES: ${{ inputs.profiles }}
           CUSTOM_PACKAGES: ${{ inputs.packages }}
         run: |
           IB_DIR="$HOME/openwrt-ib/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt76x8.Linux-x86_64"
           export IMAGEBUILDER="$IB_DIR"
           export MIPSEL_LINKER="mipsel-openwrt-linux-musl-gcc"
+          export PROFILES="${TARGET_PROFILES:-xiaomi_mi-router-4c xiaomi_miwifi-3c}"
           if [ -n "$CUSTOM_PACKAGES" ]; then
             export PACKAGES="$CUSTOM_PACKAGES"
           fi
@@ -121,22 +127,26 @@ jobs:
       - name: Package firmware artifacts & checksums
         env:
           OPENWRT_VER: ${{ steps.owrt.outputs.version }}
+          TARGET_PROFILES: ${{ inputs.profiles }}
         run: |
           IB_DIR="$HOME/openwrt-ib/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt76x8.Linux-x86_64"
           OUT_DIR="$GITHUB_WORKSPACE/release-out"
+          PROFILES="${TARGET_PROFILES:-xiaomi_mi-router-4c xiaomi_miwifi-3c}"
           mkdir -p "$OUT_DIR"
 
-          cp "$IB_DIR"/bin/targets/ramips/mt76x8/*xiaomi_mi-router-4c*sysupgrade*.bin "$OUT_DIR/"
-          if [ -f "$IB_DIR/bin/targets/ramips/mt76x8/openwrt-${OPENWRT_VER}-ramips-mt76x8-xiaomi_mi-router-4c.manifest" ]; then
-            cp "$IB_DIR/bin/targets/ramips/mt76x8/openwrt-${OPENWRT_VER}-ramips-mt76x8-xiaomi_mi-router-4c.manifest" "$OUT_DIR/"
-          fi
+          for P in $PROFILES; do
+            cp "$IB_DIR"/bin/targets/ramips/mt76x8/*"${P}"*sysupgrade*.bin "$OUT_DIR/"
+            if [ -f "$IB_DIR/bin/targets/ramips/mt76x8/openwrt-${OPENWRT_VER}-ramips-mt76x8-${P}.manifest" ]; then
+              cp "$IB_DIR/bin/targets/ramips/mt76x8/openwrt-${OPENWRT_VER}-ramips-mt76x8-${P}.manifest" "$OUT_DIR/"
+            fi
+          done
 
           (cd "$OUT_DIR" && sha256sum *.bin > SHA256SUMS.txt)
 
           BIN_PATH="daemon-rust/target/mipsel-unknown-linux-musl/release/mikrowrt-daemon"
           {
             echo "OpenWrt Version : $OPENWRT_VER"
-            echo "Target Profile  : xiaomi_mi-router-4c (ramips/mt76x8)"
+            echo "Target Profiles : $PROFILES (ramips/mt76x8)"
             echo "Daemon Binary   : $(stat -c%s "$BIN_PATH") bytes"
             echo "Daemon File Info: $(file "$BIN_PATH")"
             echo ""
@@ -160,6 +170,6 @@ jobs:
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mikrowrt-xiaomi-mi-router-4c-firmware
+          name: mikrowrt-xiaomi-firmware
           path: release-out/
           retention-days: 30

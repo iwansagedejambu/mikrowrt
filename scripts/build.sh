@@ -7,6 +7,15 @@ TARGET="mipsel-unknown-linux-musl"
 BIN="$ROOT/daemon-rust/target/$TARGET/release/mikrowrt-daemon"
 MAX_BIN=716800
 
+# Profil perangkat OpenWrt ramips/mt76x8 yang didukung:
+#   - xiaomi_mi-router-4c : Xiaomi Mi Router 4C (R4CM)
+#   - xiaomi_miwifi-3c    : Xiaomi Mi Router 3C (R3L)
+# Bisa override satu profil lewat PROFILE=xiaomi_miwifi-3c atau beberapa lewat PROFILES="..."
+if [ -n "${PROFILE:-}" ] && [ -z "${PROFILES:-}" ]; then
+	PROFILES="$PROFILE"
+fi
+PROFILES="${PROFILES:-xiaomi_mi-router-4c xiaomi_miwifi-3c}"
+
 # Paket Tahap 1: tanpa LuCI/uhttpd/IPv6/USB; mwan3 + iptables-nft (wajib di fw4 OpenWrt 24.10)
 # Tambahkan "-ppp -ppp-mod-pppoe" ke PACKAGES jika WAN 100% DHCP (bukan PPPoE).
 PACKAGES="${PACKAGES:--luci -luci-base -uhttpd -odhcp6c -odhcpd-ipv6only sqm-scripts kmod-sched-cake mwan3 iptables-nft}"
@@ -24,13 +33,13 @@ else
 	# Auto-detect linker cross-compile (musl.cc vs OpenWrt SDK)
 	if [ -n "${MIPSEL_LINKER:-}" ]; then
 		LINKER="$MIPSEL_LINKER"
-	elif command -v mipsel-linux-musl-gcc >/dev/null 2>&1; then
-		LINKER="mipsel-linux-musl-gcc"
 	elif command -v mipsel-openwrt-linux-musl-gcc >/dev/null 2>&1; then
 		LINKER="mipsel-openwrt-linux-musl-gcc"
+	elif command -v mipsel-linux-musl-gcc >/dev/null 2>&1; then
+		LINKER="mipsel-linux-musl-gcc"
 	else
-		echo "[FAIL] Linker mipsel tidak ditemukan di PATH (cari: mipsel-linux-musl-gcc atau mipsel-openwrt-linux-musl-gcc)."
-		echo "       Set MIPSEL_LINKER=/path/ke/gcc atau pasang toolchain musl.cc / OpenWrt SDK terlebih dahulu."
+		echo "[FAIL] Linker mipsel tidak ditemukan di PATH (cari: mipsel-openwrt-linux-musl-gcc atau mipsel-linux-musl-gcc)."
+		echo "       Set MIPSEL_LINKER=/path/ke/gcc atau pasang OpenWrt SDK / toolchain musl terlebih dahulu."
 		exit 1
 	fi
 
@@ -52,12 +61,17 @@ chmod 755 "$ROOT/openwrt/files/usr/sbin/mikrowrt-daemon" \
           "$ROOT/openwrt/files/etc/uci-defaults/99-mikrowrt"
 
 cd "$IB"
-echo "[imagebuilder] Memverifikasi manifest paket terlebih dahulu..."
-make manifest PROFILE="xiaomi_mi-router-4c" PACKAGES="$PACKAGES"
+for P in $PROFILES; do
+	echo ""
+	echo "=========================================================="
+	echo "[imagebuilder] Memverifikasi manifest paket untuk profil: $P"
+	echo "=========================================================="
+	make manifest PROFILE="$P" PACKAGES="$PACKAGES"
 
-echo "[imagebuilder] Membangun image firmware..."
-make image PROFILE="xiaomi_mi-router-4c" \
-	PACKAGES="$PACKAGES" \
-	FILES="$ROOT/openwrt/files"
+	echo "[imagebuilder] Membangun image firmware untuk profil: $P"
+	make image PROFILE="$P" \
+		PACKAGES="$PACKAGES" \
+		FILES="$ROOT/openwrt/files"
 
-ls -lh bin/targets/ramips/mt76x8/*xiaomi_mi-router-4c*sysupgrade*.bin
+	ls -lh bin/targets/ramips/mt76x8/*"${P}"*sysupgrade*.bin
+done

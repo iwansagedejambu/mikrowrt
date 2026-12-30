@@ -1,18 +1,21 @@
-# MikroWrt — Custom OpenWrt 24.10 + Rust Daemon untuk Xiaomi Mi Router 4C
+# MikroWrt — Custom OpenWrt 24.10 + Rust Daemon untuk Xiaomi Mi Router 4C & 3C
 
-**MikroWrt** adalah firmware OpenWrt 24.10.x kustom yang dirampingkan khusus untuk **Xiaomi Mi Router 4C (R4CM)**, dilengkapi daemon monitoring/API ringan berbahasa **Rust (`mikrowrt-daemon`)** yang dikompilasi secara statis (*statically linked*, *soft-float* `MIPS32r2`) agar hemat RAM dan stabil di perangkat ber-RAM 64 MB.
+**MikroWrt** adalah firmware OpenWrt 24.10.x kustom yang dirampingkan khusus untuk **Xiaomi Mi Router 4C (R4CM)** dan **Xiaomi Mi Router 3C (R3L)**, dilengkapi daemon monitoring/API ringan berbahasa **Rust (`mikrowrt-daemon`)** yang dikompilasi secara statis (*statically linked*, *soft-float* `MIPS32r2`) agar hemat RAM dan stabil di perangkat ber-RAM 64 MB.
 
 ---
 
-## Ringkasan & Spesifikasi Target
+## Perangkat yang Didukung & Spesifikasi Target
+
+| Perangkat | Kode Model | Profil OpenWrt | Batas Image | SoC / RAM / Flash |
+|---|---|---|---|---|
+| **Xiaomi Mi Router 4C** | `R4CM` | `xiaomi_mi-router-4c` | `14976 KB` | MT7628AN / 64 MB / 16 MB SPI NOR |
+| **Xiaomi Mi Router 3C** | `R3L` | `xiaomi_miwifi-3c` | `15104 KB` | MT7628AN / 64 MB / 16 MB SPI NOR |
 
 | Komponen | Spesifikasi |
 |---|---|
-| **Perangkat Target** | Xiaomi Mi Router 4C (`xiaomi_mi-router-4c`) |
 | **Platform OpenWrt** | `ramips/mt76x8` — OpenWrt `24.10.x` (Kernel 6.6) |
-| **SoC / CPU** | MediaTek MT7628AN (MIPS 24KEc, 580 MHz, **tanpa FPU / soft-float**) |
-| **Memori / Flash** | 64 MB RAM / 16 MB SPI NOR Flash |
-| **Ukuran Firmware** | ~5.7 MB (`squashfs-sysupgrade.bin`) |
+| **Arsitektur CPU** | MediaTek MT7628AN (MIPS 24KEc, 580 MHz, **tanpa FPU / soft-float**) |
+| **Ukuran Firmware** | ~5.7 MB (`squashfs-sysupgrade.bin` per perangkat) |
 | **Ukuran Daemon Rust** | ~515 KB (`527 KB`, batas tegas ≤ 700 KB) |
 | **ABI Binary Daemon** | `ELF 32-bit LSB, MIPS32r2, Soft float, statically linked, stripped` |
 
@@ -78,29 +81,34 @@ mikrowrt/
 
 Proyek ini sudah memiliki workflow CI di [`.github/workflows/build.yml`](.github/workflows/build.yml) yang menggunakan runner **Ubuntu 24.04 x86_64** dan **OpenWrt 24.10.x Official SDK (`ramips/mt76x8`, soft-float musl)** + **OpenWrt Image Builder**.
 
-1. **Build otomatis:** cukup `git push` perubahan ke branch `main`.
+1. **Build otomatis:** cukup `git push` perubahan ke branch `main` — CI otomatis membangun firmware untuk **4C (`xiaomi_mi-router-4c`)** dan **3C (`xiaomi_miwifi-3c`)** sekaligus.
 2. **Build manual dengan opsi kustom:**
-   - Buka tab **Actions → Build MikroWrt Firmware (Xiaomi Mi Router 4C) → Run workflow**.
+   - Buka tab **Actions → Build MikroWrt Firmware (Xiaomi 4C & 3C) → Run workflow**.
    - Atau lewat GitHub CLI:
      ```sh
-     # Build standar (otomatis versi 24.10.x terbaru, support DHCP + PPPoE)
+     # Build kedua perangkat (4C + 3C, support DHCP + PPPoE)
      gh workflow run build.yml
+
+     # Build khusus Xiaomi Mi Router 3C (R3L) saja
+     gh workflow run build.yml -f profiles="xiaomi_miwifi-3c"
 
      # Contoh override tanpa PPPoE (khusus WAN 100% DHCP)
      gh workflow run build.yml \
+       -f profiles="xiaomi_miwifi-3c" \
        -f packages="-luci -luci-base -uhttpd -odhcp6c -odhcpd-ipv6only -ppp -ppp-mod-pppoe sqm-scripts kmod-sched-cake mwan3 iptables-nft"
      ```
 3. **Unduh hasil firmware `.bin` ke PC lokal:**
    ```sh
    # Ambil ID run terbaru lalu unduh ke folder dist/
    RUN_ID=$(gh run list --limit 1 --json databaseId -q '.[0].databaseId')
-   gh run download "$RUN_ID" -n mikrowrt-xiaomi-mi-router-4c-firmware -D dist
+   gh run download "$RUN_ID" -n mikrowrt-xiaomi-firmware -D dist
    ```
    Di dalam folder `dist/` akan tersedia:
-   - `openwrt-24.10.x-ramips-mt76x8-xiaomi_mi-router-4c-squashfs-sysupgrade.bin` (file siap flash)
-   - `SHA256SUMS.txt` (checksum verifikasi)
+   - `openwrt-24.10.x-ramips-mt76x8-xiaomi_mi-router-4c-squashfs-sysupgrade.bin` (untuk **Xiaomi 4C / R4CM**)
+   - `openwrt-24.10.x-ramips-mt76x8-xiaomi_miwifi-3c-squashfs-sysupgrade.bin` (untuk **Xiaomi 3C / R3L**)
+   - `SHA256SUMS.txt` (checksum verifikasi kedua image)
    - `BUILD_INFO.txt` (ringkasan versi, ukuran binary, atribut ELF MIPS soft-float)
-   - `openwrt-24.10.x-ramips-mt76x8-xiaomi_mi-router-4c.manifest` (daftar seluruh paket terpasang)
+   - `openwrt-24.10.x-ramips-mt76x8-*.manifest` (daftar paket terpasang per perangkat)
 
 ---
 
@@ -111,24 +119,29 @@ Jika ingin build di VPS sendiri:
 # 1. Pasang dependensi, toolchain, Rust nightly, dan OpenWrt Image Builder
 sh scripts/setup-vps.sh
 
-# 2. Aktifkan environment build dan jalankan kompilasi
+# 2. Aktifkan environment build dan jalankan kompilasi (default: 4C & 3C)
 . ~/.mikrowrt-env
 sh scripts/build.sh
+
+# Atau bangun satu perangkat saja (misal khusus Xiaomi 3C / R3L):
+PROFILE=xiaomi_miwifi-3c sh scripts/build.sh
 ```
 > **Catatan ABI Soft-Float:** Karena kernel OpenWrt 24.10 `ramips/mt76x8` menonaktifkan `CONFIG_MIPS_FP_SUPPORT`, sangat disarankan memakai **OpenWrt 24.10 SDK (`mipsel-openwrt-linux-musl-gcc`)** seperti pada workflow CI agar binary terjamin 100% *soft-float* (`Tag_GNU_MIPS_ABI_FP: Soft float`).
 
 ---
 
-## Panduan Flashing ke Xiaomi Mi Router 4C
+## Panduan Flashing ke Xiaomi Mi Router 4C / 3C
 
-> **WAJIB BACA SEBELUM FLASH:** Lakukan backup partisi bootloader & EEPROM WiFi (`mtd0`, `mtd1`, `mtd2`) serta simpan salinan firmware OpenWrt resmi untuk rollback. Ikuti langkah lengkap di **[RECOVERY.md](RECOVERY.md)**.
+> **WAJIB BACA SEBELUM FLASH:**
+> 1. Lakukan backup partisi bootloader & EEPROM WiFi (`mtd0`, `mtd1`, `mtd2`) serta simpan salinan firmware OpenWrt resmi untuk rollback. Ikuti langkah lengkap di **[RECOVERY.md](RECOVERY.md)**.
+> 2. **Pastikan memilih file `.bin` yang sesuai model router kamu** (`xiaomi_mi-router-4c` untuk 4C/R4CM, atau `xiaomi_miwifi-3c` untuk 3C/R3L). Jangan tertukar!
 
 Asumsi router saat ini sudah menjalankan OpenWrt dan dapat diakses lewat SSH di `192.168.1.1`:
 
 ### 1. Verifikasi Checksum di PC
 **Windows (PowerShell):**
 ```powershell
-Get-FileHash "dist\openwrt-24.10.8-ramips-mt76x8-xiaomi_mi-router-4c-squashfs-sysupgrade.bin" -Algorithm SHA256
+Get-FileHash "dist\openwrt-24.10.8-ramips-mt76x8-*.bin" -Algorithm SHA256
 Get-Content "dist\SHA256SUMS.txt"
 ```
 **Linux / macOS:**
@@ -137,6 +150,11 @@ Get-Content "dist\SHA256SUMS.txt"
 ```
 
 ### 2. Salin Firmware ke Router (`/tmp`)
+**Untuk Xiaomi Mi Router 3C (R3L):**
+```sh
+scp dist/openwrt-24.10.8-ramips-mt76x8-xiaomi_miwifi-3c-squashfs-sysupgrade.bin root@192.168.1.1:/tmp/fw.bin
+```
+**Untuk Xiaomi Mi Router 4C (R4CM):**
 ```sh
 scp dist/openwrt-24.10.8-ramips-mt76x8-xiaomi_mi-router-4c-squashfs-sysupgrade.bin root@192.168.1.1:/tmp/fw.bin
 ```
