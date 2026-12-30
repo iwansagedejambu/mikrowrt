@@ -36,7 +36,7 @@ else
 
 	echo "[build] Menggunakan cargo +nightly (-Z build-std) + linker=$LINKER untuk target $TARGET"
 	CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER="$LINKER" \
-	RUSTFLAGS="-C target-cpu=mips32r2 -C target-feature=+crt-static" \
+	RUSTFLAGS="-C target-cpu=mips32r2 -C target-feature=+crt-static -C link-self-contained=no" \
 		cargo +nightly build --release --target "$TARGET" -Z build-std=std,panic_abort
 fi
 

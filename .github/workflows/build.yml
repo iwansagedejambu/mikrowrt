@@ -28,36 +28,6 @@ jobs:
             build-essential ca-certificates curl file gawk gettext git \
             libncurses-dev python3 python3-setuptools rsync unzip wget zstd zlib1g-dev
 
-      - name: Cache mipsel-linux-musl toolchain (Bootlin)
-        id: cache-tc
-        uses: actions/cache@v4
-        with:
-          path: ~/toolchains/mips32el--musl--stable-2026.08-1
-          key: bootlin-mips32el-musl-2026.08-1
-
-      - name: Install mipsel-linux-musl cross-compiler (Bootlin)
-        if: steps.cache-tc.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p "$HOME/toolchains"
-          curl -fSL --retry 3 --retry-delay 5 \
-            -o "$HOME/toolchains/mips32el-musl.tar.xz" \
-            "https://toolchains.bootlin.com/downloads/releases/toolchains/mips32el/tarballs/mips32el--musl--stable-2026.08-1.tar.xz"
-          tar -xJf "$HOME/toolchains/mips32el-musl.tar.xz" -C "$HOME/toolchains"
-          rm -f "$HOME/toolchains/mips32el-musl.tar.xz"
-          "$HOME/toolchains/mips32el--musl--stable-2026.08-1/relocate-sdk.sh"
-
-      - name: Add cross-compiler to PATH
-        run: |
-          TC_BIN="$HOME/toolchains/mips32el--musl--stable-2026.08-1/bin"
-          echo "$TC_BIN" >> "$GITHUB_PATH"
-          ls -la "$TC_BIN"/mipsel*gcc*
-          "$TC_BIN/mipsel-buildroot-linux-musl-gcc" --version | head -n 1
-
-      - name: Install Rust nightly + rust-src
-        run: |
-          rustup toolchain install nightly --component rust-src --profile minimal
-          rustc +nightly --version
-
       - name: Resolve OpenWrt 24.10.x version
         id: owrt
         run: |
@@ -69,8 +39,52 @@ jobs:
               | tail -n 1 || true)"
             VER="${VER:-24.10.0}"
           fi
+          SDK_FILE="$(curl -fsSL "https://downloads.openwrt.org/releases/${VER}/targets/ramips/mt76x8/" \
+            | grep -oE 'openwrt-sdk-[^"]+\.tar\.zst' \
+            | head -n 1)"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "sdk_file=$SDK_FILE" >> "$GITHUB_OUTPUT"
           echo "OpenWrt version: $VER"
+          echo "OpenWrt SDK    : $SDK_FILE"
+
+      - name: Cache OpenWrt SDK toolchain (soft-float musl)
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: ~/openwrt-sdk
+          key: openwrt-sdk-${{ steps.owrt.outputs.sdk_file }}
+
+      - name: Download OpenWrt SDK toolchain
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        run: |
+          VER="${{ steps.owrt.outputs.version }}"
+          SDK_FILE="${{ steps.owrt.outputs.sdk_file }}"
+          mkdir -p "$HOME/openwrt-sdk"
+          URL="https://downloads.openwrt.org/releases/${VER}/targets/ramips/mt76x8/${SDK_FILE}"
+          echo "Downloading: $URL"
+          curl -fSL --retry 3 --retry-delay 5 -o "$HOME/openwrt-sdk/${SDK_FILE}" "$URL"
+          tar --zstd -xf "$HOME/openwrt-sdk/${SDK_FILE}" -C "$HOME/openwrt-sdk"
+          rm -f "$HOME/openwrt-sdk/${SDK_FILE}"
+
+      - name: Configure OpenWrt mipsel soft-float musl toolchain
+        run: |
+          SDK_DIR="$(find "$HOME/openwrt-sdk" -maxdepth 1 -mindepth 1 -type d -name 'openwrt-sdk-*' | head -n 1)"
+          TC_DIR="$(find "$SDK_DIR/staging_dir" -maxdepth 1 -mindepth 1 -type d -name 'toolchain-mipsel*' | head -n 1)"
+          echo "STAGING_DIR=$SDK_DIR/staging_dir" >> "$GITHUB_ENV"
+          echo "$TC_DIR/bin" >> "$GITHUB_PATH"
+
+          # Sediakan libunwind.a -> libgcc_eh.a agar static linking musl Rust (-lunwind) sukses
+          GCC_EH="$(find "$TC_DIR" -name 'libgcc_eh.a' | head -n 1)"
+          if [ -n "$GCC_EH" ] && [ ! -e "$TC_DIR/lib/libunwind.a" ]; then
+            ln -sf "$GCC_EH" "$TC_DIR/lib/libunwind.a"
+          fi
+
+          "$TC_DIR/bin/mipsel-openwrt-linux-musl-gcc" --version | head -n 1
+
+      - name: Install Rust nightly + rust-src
+        run: |
+          rustup toolchain install nightly --component rust-src --profile minimal
+          rustc +nightly --version
 
       - name: Cache OpenWrt Image Builder
         id: cache-ib
@@ -87,7 +101,7 @@ jobs:
           mkdir -p "$HOME/openwrt-ib"
           URL="https://downloads.openwrt.org/releases/${VER}/targets/ramips/mt76x8/${IB_NAME}.tar.zst"
           echo "Downloading: $URL"
-          wget -qO "$HOME/openwrt-ib/${IB_NAME}.tar.zst" "$URL"
+          curl -fSL --retry 3 --retry-delay 5 -o "$HOME/openwrt-ib/${IB_NAME}.tar.zst" "$URL"
           tar --zstd -xf "$HOME/openwrt-ib/${IB_NAME}.tar.zst" -C "$HOME/openwrt-ib"
           rm -f "$HOME/openwrt-ib/${IB_NAME}.tar.zst"
 
@@ -98,7 +112,7 @@ jobs:
         run: |
           IB_DIR="$HOME/openwrt-ib/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt76x8.Linux-x86_64"
           export IMAGEBUILDER="$IB_DIR"
-          export MIPSEL_LINKER="mipsel-buildroot-linux-musl-gcc"
+          export MIPSEL_LINKER="mipsel-openwrt-linux-musl-gcc"
           if [ -n "$CUSTOM_PACKAGES" ]; then
             export PACKAGES="$CUSTOM_PACKAGES"
           fi
@@ -125,6 +139,9 @@ jobs:
             echo "Target Profile  : xiaomi_mi-router-4c (ramips/mt76x8)"
             echo "Daemon Binary   : $(stat -c%s "$BIN_PATH") bytes"
             echo "Daemon File Info: $(file "$BIN_PATH")"
+            echo ""
+            echo "MIPS ELF Attributes:"
+            readelf -A "$BIN_PATH" | head -n 20 || true
             echo ""
             echo "Firmware Files:"
             ls -lh "$OUT_DIR"/*.bin
