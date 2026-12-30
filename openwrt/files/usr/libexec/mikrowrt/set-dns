@@ -1,0 +1,259 @@
+#!/bin/sh
+set -eu
+
+# set-dns: Konfigurasi DNS-over-HTTPS (https-dns-proxy) + Anti-DNS Leak (firewall4)
+#
+# Penggunaan:
+#   set-dns nextdns <PROFILE_ID> [--block-dot]
+#   set-dns adguard [CUSTOM_ID] [--block-dot]
+#   set-dns cloudflare [--block-dot]
+#   set-dns custom <DOH_URL> <BOOTSTRAP_DNS> [--block-dot]
+#   set-dns off
+
+MIN_VALID_YEAR=2025
+
+usage() {
+	cat >&2 <<'EOF'
+Penggunaan:
+  set-dns nextdns <PROFILE_ID> [--block-dot]
+  set-dns adguard [CUSTOM_ID] [--block-dot]
+  set-dns cloudflare [--block-dot]
+  set-dns custom <DOH_URL> <BOOTSTRAP_DNS> [--block-dot]
+  set-dns off
+
+Opsi:
+  --block-dot   Tambahkan aturan firewall REJECT port 853 (TCP/UDP) agar DoT tidak bypass DoH
+EOF
+	exit 1
+}
+
+[ "$#" -ge 1 ] || usage
+
+is_valid_id() {
+	case "$1" in
+		''|*[!A-Za-z0-9_-]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+is_valid_doh_url() {
+	case "$1" in
+		https://*)
+			case "$1" in
+				*[[:space:]]*) return 1 ;;
+				https://) return 1 ;;
+				*) return 0 ;;
+			esac
+			;;
+		*) return 1 ;;
+	esac
+}
+
+is_valid_bootstrap() {
+	case "$1" in
+		''|*[!0-9a-fA-F:.,]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+check_ntp_clock() {
+	YEAR="$(date -u +%Y 2>/dev/null || echo 1970)"
+	if [ "$YEAR" -lt "$MIN_VALID_YEAR" ]; then
+		echo "[WARN] Jam sistem belum tersinkronisasi (tahun: $YEAR). Mencoba sinkronisasi NTP..." >&2
+		if command -v ntpd >/dev/null 2>&1; then
+			ntpd -n -q -p 0.openwrt.pool.ntp.org -p pool.ntp.org >/dev/null 2>&1 || true
+		fi
+		YEAR="$(date -u +%Y 2>/dev/null || echo 1970)"
+		if [ "$YEAR" -lt "$MIN_VALID_YEAR" ]; then
+			echo "[WARN] Jam sistem masih belum valid (tahun: $YEAR). Sertifikat TLS DoH dapat gagal sampai NTP tersinkronisasi." >&2
+			return 1
+		fi
+		echo "[OK] Jam sistem tersinkronisasi: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+	fi
+	return 0
+}
+
+MODE="$1"
+shift
+
+if [ "$MODE" = "off" ]; then
+	echo "[set-dns] Menonaktifkan DoH & mengembalikan DNS bawaan ISP..."
+	if [ -x /etc/init.d/https-dns-proxy ]; then
+		/etc/init.d/https-dns-proxy disable >/dev/null 2>&1 || true
+		/etc/init.d/https-dns-proxy stop >/dev/null 2>&1 || true
+	fi
+
+	uci -q delete firewall.mikrowrt_dns_redirect || true
+	uci -q delete firewall.mikrowrt_block_dot || true
+	uci commit firewall
+
+	uci set dhcp.@dnsmasq[0].noresolv='0'
+	uci -q del_list dhcp.@dnsmasq[0].server='127.0.0.1#5053' || true
+	uci commit dhcp
+
+	uci set network.wan.peerdns='1'
+	if uci -q get network.wan2 >/dev/null 2>&1; then
+		uci set network.wan2.peerdns='1'
+	fi
+	uci commit network
+
+	/etc/init.d/network reload >/dev/null 2>&1 || true
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+	/etc/init.d/firewall reload >/dev/null 2>&1 || true
+
+	echo "[OK] DoH dimatikan, aturan anti-DNS leak dihapus, peerdns WAN & dnsmasq noresolv=0 dikembalikan."
+	exit 0
+fi
+
+BLOCK_DOT=0
+DOH_URL=""
+BOOTSTRAP=""
+
+case "$MODE" in
+	nextdns)
+		[ "$#" -ge 1 ] || { echo "[ERROR] nextdns memerlukan <PROFILE_ID>." >&2; usage; }
+		PROF_ID="$1"
+		shift
+		is_valid_id "$PROF_ID" || { echo "[ERROR] PROFILE_ID tidak valid: '$PROF_ID' (hanya huruf, angka, '-', '_')." >&2; exit 1; }
+		DOH_URL="https://dns.nextdns.io/${PROF_ID}"
+		BOOTSTRAP="45.90.28.0,45.90.30.0"
+		;;
+
+	adguard)
+		CUSTOM_ID=""
+		if [ "$#" -ge 1 ] && [ "$1" != "--block-dot" ]; then
+			CUSTOM_ID="$1"
+			shift
+			is_valid_id "$CUSTOM_ID" || { echo "[ERROR] CUSTOM_ID AdGuard tidak valid: '$CUSTOM_ID' (hanya huruf, angka, '-', '_')." >&2; exit 1; }
+		fi
+		if [ -n "$CUSTOM_ID" ]; then
+			DOH_URL="https://d.adguard-dns.com/dns-query/${CUSTOM_ID}"
+		else
+			DOH_URL="https://dns.adguard-dns.com/dns-query"
+		fi
+		BOOTSTRAP="94.140.14.14,94.140.15.15"
+		;;
+
+	cloudflare)
+		DOH_URL="https://cloudflare-dns.com/dns-query"
+		BOOTSTRAP="1.1.1.1,1.0.0.1"
+		;;
+
+	custom)
+		[ "$#" -ge 2 ] || { echo "[ERROR] custom memerlukan <DOH_URL> dan <BOOTSTRAP_DNS>." >&2; usage; }
+		DOH_URL="$1"
+		BOOTSTRAP="$2"
+		shift 2
+		is_valid_doh_url "$DOH_URL" || { echo "[ERROR] DOH_URL tidak valid: '$DOH_URL' (wajib diawali https:// tanpa spasi)." >&2; exit 1; }
+		is_valid_bootstrap "$BOOTSTRAP" || { echo "[ERROR] BOOTSTRAP_DNS tidak valid: '$BOOTSTRAP' (contoh: 1.1.1.1,1.0.0.1)." >&2; exit 1; }
+		;;
+
+	-h|--help|help)
+		usage
+		;;
+
+	*)
+		echo "[ERROR] Mode tidak dikenal: '$MODE'" >&2
+		usage
+		;;
+esac
+
+# Parse flag opsional tersisa
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--block-dot) BLOCK_DOT=1; shift ;;
+		*) echo "[ERROR] Argumen tidak dikenal: '$1'" >&2; usage ;;
+	esac
+done
+
+if [ ! -x /etc/init.d/https-dns-proxy ]; then
+	echo "[ERROR] Paket https-dns-proxy tidak ditemukan di /etc/init.d/https-dns-proxy." >&2
+	exit 1
+fi
+
+# 1. Konfigurasi /etc/config/https-dns-proxy (listen 127.0.0.1:5053, force_dns=0)
+while uci -q delete https-dns-proxy.@https-dns-proxy[0]; do :; done
+uci set https-dns-proxy.config=main
+uci set https-dns-proxy.config.force_dns='0'
+uci set https-dns-proxy.config.dnsmasq_config_update='-'
+uci set https-dns-proxy.config.force_ip_family='ipv4'
+uci set https-dns-proxy.config.canary_domains_icloud='1'
+uci set https-dns-proxy.config.canary_domains_mozilla='1'
+uci set https-dns-proxy.config.listen_addr='127.0.0.1'
+
+uci set https-dns-proxy.main=https-dns-proxy
+uci set https-dns-proxy.main.listen_addr='127.0.0.1'
+uci set https-dns-proxy.main.listen_port='5053'
+uci set https-dns-proxy.main.resolver_url="$DOH_URL"
+uci set https-dns-proxy.main.bootstrap_dns="$BOOTSTRAP"
+uci set https-dns-proxy.main.user='nobody'
+uci set https-dns-proxy.main.group='nogroup'
+uci commit https-dns-proxy
+
+# 2. Konfigurasi dnsmasq & matikan peerdns ISP agar tidak bocor
+uci set dhcp.@dnsmasq[0].noresolv='1'
+uci set dhcp.@dnsmasq[0].localuse='1'
+uci -q delete dhcp.@dnsmasq[0].server || true
+uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5053'
+uci commit dhcp
+
+uci set network.wan.peerdns='0'
+if uci -q get network.wan2 >/dev/null 2>&1; then
+	uci set network.wan2.peerdns='0'
+fi
+uci commit network
+
+# 3. Aturan Anti-DNS Leak di firewall4 (DNAT paksa port 53 LAN -> router + opsional blokir DoT 853)
+LAN_IP="$(uci -q get network.lan.ipaddr || echo '192.168.1.1')"
+
+uci set firewall.mikrowrt_dns_redirect=redirect
+uci set firewall.mikrowrt_dns_redirect.name='MikroWrt-Force-DNS-Redirect'
+uci set firewall.mikrowrt_dns_redirect.src='lan'
+uci set firewall.mikrowrt_dns_redirect.proto='tcp udp'
+uci set firewall.mikrowrt_dns_redirect.src_dport='53'
+uci set firewall.mikrowrt_dns_redirect.target='DNAT'
+uci set firewall.mikrowrt_dns_redirect.dest_ip="$LAN_IP"
+uci set firewall.mikrowrt_dns_redirect.dest_port='53'
+uci set firewall.mikrowrt_dns_redirect.enabled='1'
+
+if [ "$BLOCK_DOT" -eq 1 ]; then
+	uci set firewall.mikrowrt_block_dot=rule
+	uci set firewall.mikrowrt_block_dot.name='MikroWrt-Block-DoT-853'
+	uci set firewall.mikrowrt_block_dot.src='lan'
+	uci set firewall.mikrowrt_block_dot.dest='wan'
+	uci set firewall.mikrowrt_block_dot.proto='tcp udp'
+	uci set firewall.mikrowrt_block_dot.dest_port='853'
+	uci set firewall.mikrowrt_block_dot.target='REJECT'
+	uci set firewall.mikrowrt_block_dot.enabled='1'
+else
+	uci -q delete firewall.mikrowrt_block_dot || true
+fi
+uci commit firewall
+
+# 4. Pastikan jam NTP valid sebelum menyalakan/menguji TLS DoH
+NTP_OK=1
+check_ntp_clock || NTP_OK=0
+
+# 5. Aktifkan & restart layanan terkait
+/etc/init.d/https-dns-proxy enable
+/etc/init.d/https-dns-proxy restart
+/etc/init.d/dnsmasq restart
+/etc/init.d/firewall reload
+
+echo ""
+echo "[OK] DoH & Anti-DNS Leak aktif:"
+echo "     Resolver     : $DOH_URL"
+echo "     Bootstrap    : $BOOTSTRAP"
+echo "     Proxy Listen : 127.0.0.1:5053 (dnsmasq noresolv=1, wan peerdns=0)"
+echo "     DNS Redirect : LAN tcp/udp:53 -> ${LAN_IP}:53 (mikrowrt_dns_redirect)"
+echo "     Block DoT 853: $([ "$BLOCK_DOT" -eq 1 ] && echo 'AKTIF (mikrowrt_block_dot)' || echo 'nonaktif')"
+
+# 6. Uji singkat resolusi DNS bila jam NTP valid
+if [ "$NTP_OK" -eq 1 ] && command -v nslookup >/dev/null 2>&1; then
+	sleep 2
+	if nslookup example.com 127.0.0.1 >/dev/null 2>&1; then
+		echo "[TEST] Resolusi DNS melalui DoH (127.0.0.1 -> 5053): SUKSES"
+	else
+		echo "[WARN] Uji nslookup example.com belum merespons; periksa koneksi WAN atau 'logread -e https-dns-proxy'." >&2
+	fi
+fi

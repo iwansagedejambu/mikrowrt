@@ -24,13 +24,13 @@ read_sec() {
 echo "=== MikroWrt Setup Wizard (Enter = lewati langkah) ==="
 
 # 1. Password root
-printf "\n[1/5] Atur/ubah password root SSH? [y/N]: "
+printf "\n[1/6] Atur/ubah password root SSH? [y/N]: "
 IFS= read -r A || A=""
 case "$A" in y|Y) passwd || true ;; esac
 
 # 2. WAN (dhcp / pppoe)
 CUR_P="$(uci -q get network.wan.proto || echo dhcp)"
-printf "\n[2/5] WAN (saat ini: %s) — pilih [dhcp/pppoe]: " "$CUR_P"
+printf "\n[2/6] WAN (saat ini: %s) — pilih [dhcp/pppoe]: " "$CUR_P"
 IFS= read -r WAN_M || WAN_M=""
 case "$WAN_M" in
 	dhcp)
@@ -60,7 +60,7 @@ esac
 
 # 3. WiFi 2.4 GHz (helper set-wifi)
 CUR_S="$(uci -q get wireless.default_radio0.ssid || echo belum-diatur)"
-printf "\n[3/5] WiFi 2.4GHz (saat ini: %s) — SSID baru: " "$CUR_S"
+printf "\n[3/6] WiFi 2.4GHz (saat ini: %s) — SSID baru: " "$CUR_S"
 IFS= read -r WS || WS=""
 if [ -n "$WS" ]; then
 	WP=""
@@ -79,7 +79,7 @@ fi
 
 # 4. SQM CAKE (helper set-sqm)
 echo ""
-echo "[4/5] SQM CAKE (batas nyaman MT7628AN ~40-60 Mbps total)"
+echo "[4/6] SQM CAKE (batas nyaman MT7628AN ~40-60 Mbps total)"
 printf "  Download ISP (Mbps, Enter=lewati): "
 IFS= read -r SD || SD=""
 if [ -n "$SD" ]; then
@@ -88,11 +88,42 @@ if [ -n "$SD" ]; then
 	[ -n "$SU" ] && /usr/libexec/mikrowrt/set-sqm "$SD" "$SU" "${WAN_M:-auto}" || true
 fi
 
-# 5. AI Agent (UCI mikrowrt.main, chmod 600)
+# 5. Keamanan DNS (DoH + Anti-DNS Leak via set-dns)
+echo ""
+echo "[5/6] Keamanan DNS (DoH + Anti-DNS Leak): 1) NextDNS  2) AdGuard DNS  3) Cloudflare  Enter) Lewati"
+printf "  Pilih [1/2/3]: "
+IFS= read -r DP || DP=""
+if [ "$DP" = "1" ] || [ "$DP" = "2" ] || [ "$DP" = "3" ]; then
+	printf "  Blokir DNS-over-TLS port 853 (--block-dot)? [y/N]: "
+	IFS= read -r BD || BD=""
+	DOT_FLAG=""
+	case "$BD" in y|Y) DOT_FLAG="--block-dot" ;; esac
+	case "$DP" in
+		1)
+			printf "  NextDNS Profile ID: "
+			IFS= read -r NID || NID=""
+			[ -n "$NID" ] && /usr/libexec/mikrowrt/set-dns nextdns "$NID" $DOT_FLAG || true
+			;;
+		2)
+			printf "  AdGuard Custom ID (Enter=publik default): "
+			IFS= read -r AID || AID=""
+			if [ -n "$AID" ]; then
+				/usr/libexec/mikrowrt/set-dns adguard "$AID" $DOT_FLAG || true
+			else
+				/usr/libexec/mikrowrt/set-dns adguard $DOT_FLAG || true
+			fi
+			;;
+		3)
+			/usr/libexec/mikrowrt/set-dns cloudflare $DOT_FLAG || true
+			;;
+	esac
+fi
+
+# 6. AI Agent (UCI mikrowrt.main, chmod 600)
 CB="$(uci -q get mikrowrt.main.ai_api_base || echo https://api.deepseek.com/v1)"
 CM="$(uci -q get mikrowrt.main.ai_model || echo deepseek-chat)"
 CK="kosong"; [ -n "$(uci -q get mikrowrt.main.ai_api_key || true)" ] && CK="terisi"
-printf "\n[5/5] AI Agent (base=%s model=%s key=%s) — ubah? [y/N]: " "$CB" "$CM" "$CK"
+printf "\n[6/6] AI Agent (base=%s model=%s key=%s) — ubah? [y/N]: " "$CB" "$CM" "$CK"
 IFS= read -r AA || AA=""
 case "$AA" in
 	y|Y)

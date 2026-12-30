@@ -17,9 +17,9 @@ if [ -n "${PROFILE:-}" ] && [ -z "${PROFILES:-}" ]; then
 fi
 PROFILES="${PROFILES:-xiaomi_mi-router-4c xiaomi_miwifi-3c}"
 
-# Paket Tahap 1 + AI TLS + LuCI Light on-demand: tanpa IPv6/USB/luci-ssl; ca-bundle, luci-light, SQM CAKE, mwan3 + iptables-nft
+# Paket Tahap 1 + AI TLS + LuCI Light on-demand + DoH: tanpa IPv6/USB/luci-ssl/adblock lokal
 # Tambahkan "-ppp -ppp-mod-pppoe" ke PACKAGES jika WAN 100% DHCP (bukan PPPoE).
-PACKAGES="${PACKAGES:--odhcp6c -odhcpd-ipv6only ca-bundle luci-light luci-app-sqm luci-app-mwan3 sqm-scripts kmod-sched-cake mwan3 iptables-nft}"
+PACKAGES="${PACKAGES:--odhcp6c -odhcpd-ipv6only ca-bundle luci-light luci-app-sqm luci-app-mwan3 luci-app-https-dns-proxy https-dns-proxy sqm-scripts kmod-sched-cake mwan3 iptables-nft}"
 
 cd "$ROOT/daemon-rust"
 
@@ -93,6 +93,7 @@ chmod 755 "$ROOT/openwrt/files/usr/sbin/mikrowrt-daemon" \
           "$ROOT/openwrt/files/usr/libexec/mikrowrt/safe-apply" \
           "$ROOT/openwrt/files/usr/libexec/mikrowrt/set-sqm" \
           "$ROOT/openwrt/files/usr/libexec/mikrowrt/set-wifi" \
+          "$ROOT/openwrt/files/usr/libexec/mikrowrt/set-dns" \
           "$ROOT/openwrt/files/usr/libexec/mikrowrt/diag-net"
 [ -f "$CLAWDGET_BIN" ] && chmod 755 "$CLAWDGET_BIN"
 

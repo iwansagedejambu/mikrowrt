@@ -10,6 +10,7 @@ chmod 755 /usr/sbin/mikrowrt-daemon \
           /usr/libexec/mikrowrt/safe-apply \
           /usr/libexec/mikrowrt/set-sqm \
           /usr/libexec/mikrowrt/set-wifi \
+          /usr/libexec/mikrowrt/set-dns \
           /usr/libexec/mikrowrt/diag-net 2>/dev/null || true
 
 # Konfigurasi LuCI Light (uhttpd): LAN-only HTTP (192.168.1.1:80) & mati default saat boot (on-demand)

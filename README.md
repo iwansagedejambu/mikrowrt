@@ -107,15 +107,15 @@ Setelah lampu router menyala biru diam, kembalikan pengaturan IP laptop ke otoma
 ### 1. Firmware OpenWrt Ramping (Tahap 1)
 Image dibangun dengan OpenWrt Image Builder memakai profil paket khusus agar RAM 64 MB tetap lega:
 - **Ditambahkan:**
-  - `luci-light` + `luci-app-sqm` + `luci-app-mwan3` — Web UI LuCI super ringan **mode on-demand** (tanpa `luci-ssl`, LAN-only HTTP `192.168.1.1:80`, **mati default saat boot = 0 MB RAM** saat harian; aktifkan kapan saja via `mikrowrt-ui on`).
-  - `ca-bundle` — bundel sertifikat CA TLS untuk koneksi HTTPS aman ke API LLM (DeepSeek, OpenRouter, OpenAI, Gemini, dll.).
+  - `luci-light` + `luci-app-sqm` + `luci-app-mwan3` + `luci-app-https-dns-proxy` — Web UI LuCI super ringan **mode on-demand** (tanpa `luci-ssl`, LAN-only HTTP `192.168.1.1:80`, **mati default saat boot = 0 MB RAM** saat harian; aktifkan kapan saja via `mikrowrt-ui on`).
+  - `https-dns-proxy` + `ca-bundle` — DNS-over-HTTPS (DoH) terenkripsi (NextDNS, AdGuard DNS, Cloudflare, Custom) + TLS CA bundle untuk API LLM (tanpa adblock lokal berbasis list besar agar RAM 64 MB tetap lega).
   - `sqm-scripts` + `kmod-sched-cake` — antrian pintar (AQM CAKE) untuk anti-*bufferbloat* dan kestabilan latensi.
   - `mwan3` + `iptables-nft` — *multi-WAN load balancing* & *failover* yang kompatibel dengan `firewall4` (`nftables`) di OpenWrt 24.10.
   - `ppp` + `ppp-mod-pppoe` — dukungan penuh WAN **DHCP** maupun **PPPoE** (opsional bisa dibuang jika 100% DHCP).
   - `mikrowrt-daemon` — daemon HTTP API ringan bawaan di `/usr/sbin/mikrowrt-daemon`.
   - `clawdget` + `mikrowrt-ai` + helper & auto-rollback — asisten konfigurasi router berbasis AI dalam C99 statis (~731 KB, < 1 MB RAM, tanpa Python/Node.js).
-- **Dihapus untuk hemat RAM & Flash:**
-  - `-odhcp6c`, `-odhcpd-ipv6only` (tanpa layanan IPv6 DHCPv6), tanpa `luci-ssl` (TLS Web UI), tanpa Python/Node.js.
+- **Dihapus / Dihindari untuk hemat RAM & Flash:**
+  - `-odhcp6c`, `-odhcpd-ipv6only` (tanpa layanan IPv6 DHCPv6), tanpa `luci-ssl`, tanpa adblock/banip list lokal besar, tanpa Python/Node.js.
 
 ### 2. `mikrowrt-daemon` (Rust Native, Zero Dependency)
 - Ditulis murni menggunakan Rust `std` (tanpa crate eksternal) dan dikompilasi dengan profil ukuran minimal (`opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`).
@@ -165,6 +165,7 @@ mikrowrt/
 │               ├── safe-apply              # Dead-man's switch backup & auto-rollback 90 detik
 │               ├── set-sqm                 # Helper tervalidasi SQM CAKE (88% kbit/s, overhead, matikan offload)
 │               ├── set-wifi                # Helper tervalidasi WiFi 2.4 GHz (WPA2 >= 8 char, country ID)
+│               ├── set-dns                 # Helper DoH (NextDNS/AdGuard/Cloudflare/Custom) + Anti-DNS Leak
 │               └── diag-net                # Ringkasan diagnostik sistem/jaringan hemat token
 ├── scripts/
 │   ├── build-clawdget.sh                   # Build static slim clawdget (MIPS32r2 soft-float) via OpenWrt SDK
@@ -229,7 +230,8 @@ Wizard ringan ini memandu langkah demi langkah (tekan **Enter** di langkah mana 
 2. **WAN** (`dhcp` atau `pppoe` beserta username/password)
 3. **WiFi 2.4 GHz** (SSID, password WPA2 ≥ 8 karakter, channel — lewat `set-wifi`)
 4. **SQM CAKE** (kecepatan download/upload ISP dengan pengingat batas ~40–60 Mbps — lewat `set-sqm`)
-5. **AI Agent** (`ai_api_base`, `ai_api_key`, `ai_model` disimpan aman `chmod 600 /etc/config/mikrowrt`)
+5. **Keamanan DNS** (DoH NextDNS / AdGuard DNS / Cloudflare + Anti-DNS Leak & opsional `--block-dot` — lewat `set-dns`)
+6. **AI Agent** (`ai_api_base`, `ai_api_key`, `ai_model` disimpan aman `chmod 600 /etc/config/mikrowrt`)
 
 Di akhir wizard, perubahan jaringan diterapkan aman via `safe-apply`, token `mikrowrt-daemon` ditampilkan, dan `diag-net` dijalankan otomatis. **Jika koneksi masih normal, jangan lupa jalankan:**
 ```sh
@@ -428,6 +430,7 @@ Setelah menjalankan `mikrowrt-ui on`, buka browser ke **`http://192.168.1.1`** (
 - **Atur SSID, Password & Channel WiFi:** menu **Network → Wireless**
 - **Atur SQM CAKE (anti-bufferbloat):** menu **Network → SQM QoS**
 - **Atur Multi-WAN Failover / Load Balance:** menu **Network → MultiWAN Manager (`mwan3`)**
+- **Atur DNS-over-HTTPS (DoH):** menu **Services → HTTPS DNS Proxy**
 
 > *Catatan:* Setelah selesai mengatur lewat browser, jalankan `mikrowrt-ui off` (atau tunggu auto-stop) agar RAM kembali lega.
 
@@ -610,6 +613,40 @@ mwan3 interfaces
 
 ---
 
+## Keamanan DNS (DoH + Anti-DNS Leak)
+
+MikroWrt menyertakan **`https-dns-proxy`** (dan `luci-app-https-dns-proxy`) untuk mengenkripsi seluruh kueri DNS melalui **DNS-over-HTTPS (DoH)** tanpa memakan RAM 64 MB untuk daftar adblock lokal (filtering iklan/tracker/malware dilakukan di cloud lewat NextDNS atau AdGuard DNS).
+
+Helper `/usr/libexec/mikrowrt/set-dns` mengonfigurasi secara otomatis:
+- `https-dns-proxy` mendengarkan di `127.0.0.1:5053` (`force_dns='0'` & `dnsmasq_config_update='-'` agar tidak bentrok).
+- `dnsmasq` memakai `noresolv='1'`, `localuse='1'`, `server='127.0.0.1#5053'`, dan `network.wan.peerdns='0'` (DNS ISP tidak bocor).
+- **Anti-DNS Leak (`firewall4`):** DNAT paksa semua trafik LAN TCP/UDP port `53` ke router (`mikrowrt_dns_redirect`), sehingga perangkat yang memakai DNS hardcoded (`8.8.8.8`, dll.) tetap diarahkan lewat DoH router.
+- **Opsional `--block-dot`:** menambahkan rule `REJECT` TCP/UDP port `853` (`mikrowrt_block_dot`) agar klien tidak bisa melewati filter lewat DNS-over-TLS.
+
+### Contoh Perintah `set-dns`
+```sh
+# 1. NextDNS (ganti abc123 dengan Profile ID dari my.nextdns.io)
+/usr/libexec/mikrowrt/set-dns nextdns abc123 --block-dot
+
+# 2. AdGuard DNS (publik default — blokir iklan & tracker gratis)
+/usr/libexec/mikrowrt/set-dns adguard --block-dot
+
+# 3. AdGuard DNS (dengan Custom Profile ID pribadi)
+/usr/libexec/mikrowrt/set-dns adguard myprofile123 --block-dot
+
+# 4. Cloudflare DoH (1.1.1.1)
+/usr/libexec/mikrowrt/set-dns cloudflare --block-dot
+
+# 5. Resolver DoH kustom
+/usr/libexec/mikrowrt/set-dns custom https://dns.quad9.net/dns-query 9.9.9.9,149.112.112.112 --block-dot
+
+# 6. Matikan DoH & kembalikan DNS bawaan ISP
+/usr/libexec/mikrowrt/set-dns off
+```
+Status DoH dan aturan anti-DNS leak dapat dicek cepat lewat `/usr/libexec/mikrowrt/diag-net` (baris `[DNS]`) atau diminta langsung lewat `mikrowrt-ai` (misal: `mikrowrt-ai "aktifkan AdGuard DNS dengan block DoT"`).
+
+---
+
 ## AI-Assisted Router Configuration (`mikrowrt-ai`)
 
 MikroWrt menyertakan asisten AI ringan (`clawdget`) yang dibungkus wrapper aman **`mikrowrt-ai`** sehingga kamu bisa mendiagnosis dan mengatur router lewat bahasa natural langsung dari SSH — tanpa Python, Node.js, maupun LuCI.
@@ -699,6 +736,7 @@ Selain dipanggil oleh AI, helper script ini bisa langsung dijalankan lewat SSH:
 | `diag-net` | Ringkasan diagnostik hemat token (RAM, uptime, WAN/mwan3, SQM, ping DNS, 10 error log terakhir) | `/usr/libexec/mikrowrt/diag-net` |
 | `set-sqm` | Atur SQM CAKE otomatis (88% kbit/s, overhead 44 PPPoE / 18 DHCP, nonaktifkan flow offloading + `safe-apply`) | `/usr/libexec/mikrowrt/set-sqm 30 10 pppoe` |
 | `set-wifi` | Atur WiFi 2.4 GHz (validasi WPA2 ≥ 8 karakter, country `ID`, channel `auto`/1–13 + `safe-apply`) | `/usr/libexec/mikrowrt/set-wifi "RumahCepat" "Rahasia12345" 6` |
+| `set-dns` | Atur DoH (`https-dns-proxy`: NextDNS / AdGuard / Cloudflare / Custom) + Anti-DNS Leak (`mikrowrt_dns_redirect` & `--block-dot`) | `/usr/libexec/mikrowrt/set-dns nextdns abc123 --block-dot` |
 | `safe-apply` | Backup `/etc/config/`, commit & reload subsistem kritis dengan auto-rollback 90 detik | `/usr/libexec/mikrowrt/safe-apply network firewall` |
 
 ---

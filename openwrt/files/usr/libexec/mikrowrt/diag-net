@@ -50,6 +50,15 @@ ping_summary() {
 }
 echo "[PING] $(ping_summary 1.1.1.1) | $(ping_summary 8.8.8.8)"
 
+# Status DoH (https-dns-proxy) & Anti-DNS Leak
+DOH_PID="$(pgrep -f '/usr/sbin/https-dns-proxy' 2>/dev/null | head -n 1 || true)"
+DOH_URL="$(uci -q get https-dns-proxy.main.resolver_url || uci -q get https-dns-proxy.@https-dns-proxy[0].resolver_url || echo 'none')"
+DNS_REDIR="off"
+[ "$(uci -q get firewall.mikrowrt_dns_redirect.enabled || echo 0)" = "1" ] && DNS_REDIR="on"
+DOT_BLK="off"
+[ "$(uci -q get firewall.mikrowrt_block_dot.enabled || echo 0)" = "1" ] && DOT_BLK="on"
+echo "[DNS] doh=${DOH_PID:+running(pid:$DOH_PID)}${DOH_PID:-stopped} | resolver=${DOH_URL} | redirect53=${DNS_REDIR} | block_dot853=${DOT_BLK}"
+
 # Status rollback & mikrowrt-daemon
 RB_STATE="none"
 [ -f /tmp/mikrowrt-rollback/pending ] && RB_STATE="PENDING_CONFIRM"
