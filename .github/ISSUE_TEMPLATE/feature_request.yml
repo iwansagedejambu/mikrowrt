@@ -1,0 +1,39 @@
+name: Feature Request / Device Support
+description: Suggest a lightweight feature or propose support for another MT7628 / ramips-mt76x8 router
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Hardware Budget Reminder:** MikroWrt targets ultra-constrained routers (**64 MB RAM / 16 MB SPI Flash**, MT7628AN single-core MIPS32r2 *soft-float*).
+        Proposals must stay lightweight (no Python, Node.js, heavy local adblock lists, or services that leave persistent RAM bloat).
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Proposal Type
+      options:
+        - New helper script or CLI improvement
+        - AI agent (`mikrowrt-ai`) / `mikrowrt-daemon` enhancement
+        - Support for another MT7628 / `ramips/mt76x8` router model
+        - CI / Build / Flasher script improvement
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What problem does this solve, or which OpenWrt 24.10 `ramips/mt76x8` profile do you want added?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution & Resource Impact
+      description: Describe your approach and estimated flash/RAM impact (if proposing a new device, include its OpenWrt profile name, RAM/Flash size, and `IMAGE_SIZE`).
+    validations:
+      required: true

@@ -1,0 +1,74 @@
+name: Bug Report
+description: Report a bug in MikroWrt firmware, helper scripts, AI agent, or PC flasher scripts
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please include diagnostic outputs from your router so we can reproduce and fix it quickly.
+        **Important:** Redact any secrets (`ai_api_key`, `mikrowrt-token`, WiFi/PPPoE passwords) before pasting.
+
+  - type: dropdown
+    id: model
+    attributes:
+      label: Router Model
+      description: Check the sticker underneath your router or `/tmp/sysinfo/board_name`.
+      options:
+        - Xiaomi Mi Router 4C (R4CM / xiaomi_mi-router-4c)
+        - Xiaomi Mi Router 3C (R3L / xiaomi_miwifi-3c)
+        - Other (please specify in description)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: flash_method
+    attributes:
+      label: Flash Method Used
+      options:
+        - OpenWrt sysupgrade (scripts/flash.ps1 or scripts/flash.sh)
+        - OpenWrt manual sysupgrade -n
+        - Stock Xiaomi MiWiFi (OpenWRTInvasion + mtd write OS1)
+        - Breed Bootloader
+        - Cloud Build / CI issue (not flashed yet)
+    validations:
+      required: true
+
+  - type: input
+    id: firmware_version
+    attributes:
+      label: Firmware Version / Build Tag
+      description: e.g., v1.0.0, OpenWrt 24.10.8, or GitHub Actions Run ID / commit SHA
+      placeholder: "v1.0.0 (OpenWrt 24.10.8)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Issue Description & Steps to Reproduce
+      description: Describe what happened, what you expected, and exact commands run.
+      placeholder: |
+        1. Ran `...`
+        2. Observed `...`
+        3. Expected `...`
+    validations:
+      required: true
+
+  - type: textarea
+    id: diag_net
+    attributes:
+      label: Output of `/usr/libexec/mikrowrt/diag-net`
+      description: Paste the compact diagnostic output from the router (if accessible via SSH).
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: free_h
+    attributes:
+      label: Output of `free -h`
+      description: Helps diagnose RAM pressure on 64 MB MT7628AN devices.
+      render: shell
+    validations:
+      required: false
